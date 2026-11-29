@@ -431,8 +431,11 @@ control plane, replication/HA, and the Cloud Console + Studio — is a separate
 source-available product, **DuxxDB Cloud**. Nothing in this repo depends on it,
 and it never will. See **[LICENSING.md](LICENSING.md)**.
 
-Third-party dependency notices required for distribution are maintained in
-[NOTICE](NOTICE).
+Mandatory attribution and third-party dependency notices required under Apache 2.0
+Section 4(d) are maintained in **[NOTICE](NOTICE)**, and brand usage is governed by
+**[TRADEMARK.md](TRADEMARK.md)**. For commercial enterprise licensing (multi-tenancy,
+HA, BYOC/Sovereign deployments, Duxx Kavach, and SLAs), contact
+`research@ichancellors.com` (Bankatesh Choudhary / iChancellor's AI — DxVerb & Gaelxe).
 
 ---
 
