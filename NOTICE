@@ -1,18 +1,36 @@
-DuxxDB
-Copyright 2026 DuxxDB Contributors
+DuxxDB (Part of the Duxx Stack)
+Copyright 2026 Bankatesh Choudhary / iChancellor's AI
 
 This product includes software developed as part of the DuxxDB project
-(https://github.com/duxxdb/duxxdb).
+(https://github.com/bankyresearch/duxxdb), created by Bankatesh Choudhary
+and iChancellor's AI, powering DxVerb and Gaelxe (https://gaelxe.com).
 
-Licensed under the Apache License, Version 2.0. See LICENSE for details.
+Licensed under the Apache License, Version 2.0 (the "License"); you may not
+use this software except in compliance with the License. See LICENSE for full
+terms.
+
+ATTRIBUTION REQUIREMENT (Apache License 2.0, Section 4(d)):
+Any redistribution of this software or derivative works thereof—whether in
+source or binary form, including commercial business deployments—must retain
+this NOTICE file and preserve the attribution credit above in accompanying
+documentation, legal notices, or credits displays.
+
+Recommended commercial / product attribution:
+  "Powered by DuxxDB (The Duxx Stack) — Bankatesh Choudhary / iChancellor's AI"
+
+For commercial enterprise licensing (multi-tenancy, Raft HA, BYOC/Sovereign
+deployments, Duxx Kavach governance, OEM rights, and SLAs), see LICENSING.md
+or contact: research@ichancellors.com
 
 ----------------------------------------------------------------------
-This product integrates or depends on the following Apache 2.0 projects:
-  * Apache Arrow (https://arrow.apache.org)
-  * Apache DataFusion (https://github.com/apache/datafusion)
-  * Lance (https://github.com/lancedb/lance) — LanceDB, Inc.
-  * usearch (https://github.com/unum-cloud/usearch) — Unum Cloud
-  * tantivy (https://github.com/quickwit-oss/tantivy) — Quickwit
-  * redb (https://github.com/cberner/redb) — Christopher Berner
-Each project is licensed under its own terms; see its repository for
-full license text.
+Third-Party Open-Source Components Integrated or Depended Upon:
+  * redb (https://github.com/cberner/redb) — MIT / Apache-2.0
+  * tantivy (https://github.com/quickwit-oss/tantivy) — MIT
+  * hnsw_rs (https://github.com/jean-pierreBoth/hnswlib-rs) — MIT / Apache-2.0
+  * Apache Arrow & Parquet (https://arrow.apache.org) — Apache-2.0
+  * Tokio & Tonic (https://tokio.rs) — MIT
+  * Rustls (https://github.com/rustls/rustls) — Apache-2.0 / ISC / MIT
+  * PyO3 (https://pyo3.rs) & napi-rs (https://napi.rs) — Apache-2.0 / MIT
+
+Each third-party component is licensed under its own terms; see its respective
+repository for full license and copyright notices.

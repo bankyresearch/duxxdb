@@ -34,10 +34,10 @@ exclude = ["bindings/node"]
 version = "0.4.0"
 edition = "2021"
 rust-version = "1.75"
-authors = ["DuxxDB Contributors"]
+authors = ["Bankatesh Choudhary <research@ichancellors.com>", "DuxxDB Contributors"]
 license = "Apache-2.0"
-repository = "https://github.com/duxxdb/duxxdb"
-homepage = "https://github.com/duxxdb/duxxdb"
+repository = "https://github.com/bankyresearch/duxxdb"
+homepage = "https://github.com/bankyresearch/duxxdb"
 readme = "README.md"
 
 [workspace.dependencies]
