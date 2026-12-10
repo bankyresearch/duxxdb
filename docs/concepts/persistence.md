@@ -7,7 +7,7 @@ By default every DuxxDB store is in memory, and its data is gone when the proces
 | Data | Setting that makes it durable | Without it |
 |---|---|---|
 | Memories (`REMEMBER` and friends) | `--storage dir:<path>` or `redb:<file>` | In memory |
-| Traces, prompts, datasets, evals, replay, cost | `--phase7-storage dir:<path>` | In memory |
+| Traces, prompts, datasets, evals, replay, cost | `--phase7-storage dir:<path>`; on `master` also implied by `--storage dir:<path>` (stored in `<path>/phase7`) | In memory |
 | Sessions (`SET` / `GET` / `DEL`) | none | Always in memory, with a sliding TTL |
 | Documents (`DOC.*`) | none | Always in memory; re-ingest after a restart |
 | Tool cache (MCP, embedded) | none | Always in memory |

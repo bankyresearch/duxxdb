@@ -36,9 +36,12 @@ file is the authoritative text.
 
 The repository's
 [`NOTICE`](https://github.com/bankyresearch/duxxdb/blob/master/NOTICE)
-file carries the copyright line (DuxxDB Contributors, 2026) and
-acknowledges third-party Apache-2.0 projects. Keep it with any
-redistribution.
+file carries the copyright and attribution notice (Bankatesh Choudhary /
+iChancellor's AI) and lists the main third-party components (redb, tantivy,
+hnsw_rs, Apache Arrow and Parquet, Tokio and Tonic, Rustls, PyO3, napi-rs).
+Apache-2.0 section 4(d) requires redistributions to keep it. Use of the
+DuxxDB, Duxx Stack and related names is covered separately by
+[`TRADEMARK.md`](https://github.com/bankyresearch/duxxdb/blob/master/TRADEMARK.md).
 
 Each dependency is licensed under its own terms. To list them for a
 build, run `cargo tree` or a license tool such as `cargo deny` or

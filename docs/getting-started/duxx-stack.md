@@ -24,7 +24,7 @@ The Duxx-AI side is documented in [Using DuxxDB](https://duxx-ai.readthedocs.io/
 !!! warning "Check these before you connect the two"
     - **Embedded version pin.** Duxx-AI's `[duxxdb]` extra pins `duxxdb>=0.1.1,<0.2.0`, so `DuxxBackend` runs on duxxdb 0.1.2, not 0.4.3. The server-based integrations aren't affected: they only need `redis`, and they work against a 0.4.3 server.
     - **RESP2.** Duxx-AI connects with `redis.from_url`. With redis-py 8, add `/0?protocol=2` to the URL, for example `redis://:TOKEN@localhost:6379/0?protocol=2`. Without it, connecting fails with `'list' object has no attribute 'get'`.
-    - **No isolation by agent.** `DuxxServerBackend` sends the `agent_id` as the memory key, and DuxxDB's recall doesn't filter by key, so agents sharing one server can recall each other's memories. See [Memory](../primitives/memory.md).
+    - **No isolation by agent.** `DuxxServerBackend` sends the `agent_id` as the memory key, and in the 0.4.x releases DuxxDB's recall doesn't filter by key, so agents sharing one server can recall each other's memories. `master` scopes recall to the key (unreleased). See [Memory](../primitives/memory.md).
 
 ## A minimal setup
 

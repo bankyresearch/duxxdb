@@ -45,10 +45,9 @@ In the embedded bindings you pass the embedding yourself. See
 
 ## Keys are not partitions
 
-Every memory carries a `key`, and every recall call takes one. On the
-current code the key **does not restrict recall**: `MemoryStore::recall`
-ignores it (the parameter is named `_key` in
-`crates/duxx-memory/src/lib.rs`) and searches every row in the store.
+Every memory carries a `key`, and every recall call takes one. In the
+0.4.x releases (0.4.3 included) the key **does not restrict recall**:
+`MemoryStore::recall` ignores it and searches every row in the store.
 The MCP tool schema says the same thing: the `recall` key is "currently
 informational".
 
@@ -63,7 +62,8 @@ If different users or tenants must never see each other's memories:
   can run which commands (see [Security](../operations/security.md)),
   but they do not split the memory store.
 
-A proposal to enforce keys during recall is open as pull request #62.
+!!! info "Fixed on `master` (unreleased)"
+    Since PR #62, recall on `master` is scoped to the key on every surface (RESP, gRPC, MCP, the bindings), and a key with few rows is not crowded out by larger ones. The Rust API keeps an explicit cross-key path, `MemoryStore::recall_all_keys`. The 0.4.x releases still behave as described above.
 
 ## Store and recall
 

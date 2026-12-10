@@ -49,7 +49,7 @@ Most embedded use goes through `duxx_memory`.
 | `MemoryStore::with_storage(dim, capacity, storage)` | Rows in any `Arc<dyn Storage>`, for example `RedbStorage`. Indexes are rebuilt from rows on open. |
 | `MemoryStore::open_at(dim, capacity, dir)` | Fully persistent directory: rows, BM25 index and HNSW dump. |
 | `remember(key, text, embedding) -> Result<u64>` | `embedding.len()` must equal `dim()`. |
-| `recall(key, query_text, query_vec, k) -> Result<Vec<MemoryHit>>` | Hybrid recall, best first. The key doesn't filter results. |
+| `recall(key, query_text, query_vec, k) -> Result<Vec<MemoryHit>>` | Hybrid recall, best first. In 0.4.x the key doesn't filter results; on `master` it does, and `recall_all_keys` searches across keys. |
 | `forget(id) -> bool` | Tombstones one row. |
 | `compact() -> Result<usize>` | Rebuilds the indexes without tombstones. |
 | `set_max_rows(Option<usize>)`, `set_eviction_half_life(Duration)` | Soft row cap with importance-decay eviction. |

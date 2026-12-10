@@ -37,8 +37,8 @@ You can embed it in a Python, Rust or Node program, or run it as a server that s
 
 DuxxDB is young software (0.4.x). The docs mark known issues where they matter. The most important:
 
-- **Memory keys don't partition data.** Recall searches every memory, whatever key you pass. Use separate stores for separate tenants.
-- **Persistence is opt-in.** Servers keep everything in memory unless you pass `--storage dir:` and `--phase7-storage dir:`. Sessions and documents are never persisted.
+- **Memory keys don't partition data in 0.4.x.** Recall searches every memory, whatever key you pass. Use separate stores for separate tenants. (`master` scopes recall to the key; not yet released.)
+- **Persistence is opt-in.** In 0.4.x, servers keep everything in memory unless you pass `--storage dir:` and `--phase7-storage dir:`. On `master`, `--storage dir:<path>` also persists traces, prompts, datasets, evals, replay and cost under `<path>/phase7`. Sessions and documents are never persisted.
 - **The default embedder is a toy.** `hash:32` matches words, not meaning. Configure OpenAI or Cohere for semantic recall.
 - **A single process.** There's no replication or clustering in the open-source servers.
 

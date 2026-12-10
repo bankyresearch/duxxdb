@@ -44,7 +44,7 @@ None of the fusion settings can be changed at runtime. If you need a different b
 
 ## Things to know
 
-- **The key doesn't filter.** `RECALL alice ...` searches every memory, including other keys'. Keep tenants apart by running separate stores or servers. See [Memory](../primitives/memory.md).
+- **The key doesn't filter in 0.4.x.** `RECALL alice ...` searches every memory, including other keys'. On `master` (unreleased) recall is scoped to the key. Keep tenants apart by running separate stores or servers. See [Memory](../primitives/memory.md).
 - **Query text is parsed as a tantivy query.** Words are OR-ed together. Syntax such as `AND`, `-word`, `"phrases"` and `field:value` is interpreted. If the text doesn't parse (an unbalanced quote, for example), the keyword search returns nothing and the results come from vector search alone, without an error.
 - **The embedder sets the quality ceiling.** With the `hash` embedder the "vector" side is also just word overlap, so recall is effectively keyword-only. Use a real model for semantic recall; see [Embeddings](embeddings.md).
 - **Deletes leave tombstones.** `forget` and eviction mark rows deleted, but HNSW nodes stay in the graph until `COMPACT`, and a high tombstone ratio degrades recall. By default the store compacts automatically when tombstones exceed 20% of live rows.

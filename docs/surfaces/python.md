@@ -107,7 +107,7 @@ print(client.prompts.get("support"))
 ```
 
 !!! warning "Use `protocol=2`"
-    redis-py 8 negotiates RESP3 by default, which DuxxDB doesn't speak, and fails with `AttributeError: 'list' object has no attribute 'get'`. Keep `?protocol=2` in the URL, or pass `redis_client=redis.Redis(..., protocol=2)`.
+    redis-py 8 negotiates RESP3 by default, which DuxxDB doesn't speak, and fails with `AttributeError: 'list' object has no attribute 'get'`. Keep `?protocol=2` in the URL, or pass `redis_client=redis.Redis(..., protocol=2)`. Servers built from `master` answer `HELLO 3` correctly, so this isn't needed there.
 
 Memory and sessions have no typed wrapper on `ServerClient`. Send those commands through `client.raw`:
 

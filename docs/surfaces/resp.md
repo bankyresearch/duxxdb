@@ -34,7 +34,7 @@ $ redis-cli -p 6379
 OK
 ```
 
-`RECALL` returns `[id, score, text]` rows, best first. The `key` argument is stored with each memory but doesn't restrict recall: every memory is searched. Partition by running separate servers, or filter on the client. See [Memory](../primitives/memory.md).
+`RECALL` returns `[id, score, text]` rows, best first. In 0.4.x the `key` argument is stored with each memory but doesn't restrict recall: every memory is searched. On `master` (unreleased) recall returns only memories under that key. Partition by running separate servers, or filter on the client. See [Memory](../primitives/memory.md).
 
 ## Client libraries
 

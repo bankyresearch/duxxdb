@@ -17,8 +17,8 @@ A memory is one piece of text an agent should be able to recall later.
 | `kind`, `tags`, `provenance` | string, list, string | *Master only.* Optional metadata, filterable with `RECALL.FILTER`. |
 | `access_count` | u64 | *Master only.* Incremented when recall returns the row. Not persisted. |
 
-!!! warning "The key isn't a partition"
-    `RECALL alice ...` can return memories stored under `bob`. On every surface and version up to `master`, recall searches the whole store. If you need isolation between users or tenants, use separate stores (separate `dir:` paths or servers), or check `key` on the results. Access tokens and roles don't split a store either.
+!!! warning "In 0.4.x the key isn't a partition"
+    `RECALL alice ...` can return memories stored under `bob`. On every surface in the 0.4.x releases, recall searches the whole store; `master` scopes recall to the key (unreleased, PR #62). If you need isolation between users or tenants, use separate stores (separate `dir:` paths or servers), or check `key` on the results. Access tokens and roles don't split a store either.
 
 ### Deletes and compaction
 

@@ -20,7 +20,7 @@ duxx-server [OPTIONS]
 | `--addr HOST:PORT`, `-a` | — | `127.0.0.1:6379` | Address to listen on. Use `0.0.0.0:6379` to accept remote clients, and turn on authentication when you do. |
 | `--embedder SPEC`, `-e` | `DUXX_EMBEDDER` | `hash:32` | Embedding model. See [Embedder specs](#embedder-specs). |
 | `--storage SPEC`, `-s` | `DUXX_STORAGE` | in-memory | Where memories live. See [Storage specs](#storage-specs). |
-| `--phase7-storage SPEC` | `DUXX_PHASE7_STORAGE` | `memory` | Where traces, prompts, datasets, evals, replays and costs live. `memory` or `dir:<directory>`. |
+| `--phase7-storage SPEC` | `DUXX_PHASE7_STORAGE` | `memory` (0.4.x); on `master`, `<storage>/phase7` when `--storage dir:<storage>` is set | Where traces, prompts, datasets, evals, replays and costs live. `memory` or `dir:<directory>`. On `master`, `memory` opts out of the default. |
 | `--max-memories N` | `DUXX_MAX_MEMORIES` | unlimited | Memory row cap. On overflow, the row with the lowest decayed importance is evicted. |
 | `--auto-compact-ratio R` | `DUXX_AUTO_COMPACT_RATIO` | `0.20` | **master only.** Tombstone ratio at which a write triggers index compaction. `off` (or `none`, `disabled`, `0`) turns auto-compaction off. |
 | `--drain-secs N` | — | `30` | On Ctrl+C or SIGTERM, how long to wait for open connections to finish. |
