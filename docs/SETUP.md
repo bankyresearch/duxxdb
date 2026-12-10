@@ -1,3 +1,5 @@
+> **These docs have moved.** The maintained documentation is at [duxxdb.readthedocs.io](https://duxxdb.readthedocs.io/en/latest/getting-started/installation/). This file is kept for reference and may be out of date.
+
 # DuxxDB — Setup Log
 
 Running log of environment setup for the DuxxDB project. Every command and decision is recorded so any contributor can reproduce the environment from scratch.

@@ -1,3 +1,5 @@
+> **These docs have moved.** The maintained documentation is at [duxxdb.readthedocs.io](https://duxxdb.readthedocs.io/en/latest/surfaces/). This file is kept for reference and may be out of date.
+
 # DuxxDB — Integration Guide
 
 How to wire DuxxDB into a real AI agent — chatbot, voice bot,

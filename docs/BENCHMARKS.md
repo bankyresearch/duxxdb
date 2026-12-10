@@ -1,3 +1,5 @@
+> **These docs have moved.** The maintained documentation is at [duxxdb.readthedocs.io](https://duxxdb.readthedocs.io/en/latest/benchmarks/). This file is kept for reference and may be out of date.
+
 # DuxxDB Benchmarks & Methodology
 
 This document describes how DuxxDB is benchmarked, what the numbers mean, and
