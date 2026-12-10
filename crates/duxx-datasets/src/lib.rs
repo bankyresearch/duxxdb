@@ -900,7 +900,7 @@ impl DatasetRegistry {
                 None => continue,
             };
             // `search` already returns cosine similarity (higher = closer).
-            let sim = (1.0 - similarity).clamp(0.0, 1.0);
+            let sim = similarity.clamp(0.0, 1.0);
             out.push(DatasetHit {
                 dataset: dname,
                 version: dversion,

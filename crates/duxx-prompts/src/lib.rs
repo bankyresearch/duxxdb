@@ -785,7 +785,7 @@ impl PromptRegistry {
                 // VectorIndex::search already returns cosine similarity
                 // (higher = closer). Clamp to [0, 1]: negative cosine and
                 // rounding drift above 1 carry no extra meaning here.
-                let sim = (1.0 - similarity).clamp(0.0, 1.0);
+                let sim = similarity.clamp(0.0, 1.0);
                 out.push(PromptHit { prompt, score: sim });
             }
         }
