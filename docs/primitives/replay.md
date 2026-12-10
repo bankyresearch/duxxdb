@@ -80,7 +80,7 @@ given step is applied.
     ```python
     from duxxdb.server import ServerClient
 
-    client = ServerClient(url="redis://localhost:6379?protocol=2")
+    client = ServerClient(url="redis://localhost:6379")
     rp = client.replay
 
     # 1. Capture while the agent runs.
@@ -117,17 +117,25 @@ given step is applied.
     `{"kind": "other", "label": "..."}`. `record` wraps a non-dict,
     non-list output as `{"value": output}`.
 
-    In duxxdb 0.4.3 and 0.5.0, `ServerClient.replay.diff()` returns a `ReplayDiff`
-    whose `per_step` list is always empty, because the server sends the
-    steps as `invocation_diffs`. Read the diff with the raw client
-    instead:
+    `diff()` returns a `ReplayDiff` with `differing_count` and one
+    entry per invocation in `invocation_diffs`:
 
     ```python
-    import json
-    diff = json.loads(client.raw.execute_command("REPLAY.DIFF", "turn-77", run_id))
-    for step in diff["invocation_diffs"]:
+    diff = rp.diff("turn-77", run_id)
+    for step in diff.invocation_diffs:
         print(step["idx"], step["differs"], step["original_output"], step["replay_output"])
     ```
+
+    `get_run()` returns a `ReplayRun` whose creation time is
+    `created_at_unix_ns`.
+
+    !!! note "Fixed in 0.5.1"
+        In duxxdb 0.4.3 and 0.5.0, `ReplayDiff` read the steps into
+        `per_step`, which was always empty, and `ReplayRun` read
+        `started_at_unix_ns`, which was always 0. On those versions,
+        read the diff with
+        `json.loads(client.raw.execute_command("REPLAY.DIFF", trace_id, run_id))`.
+        `per_step` and `started_at_unix_ns` remain as read-only aliases.
 
 === "Python"
 

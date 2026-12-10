@@ -80,7 +80,7 @@ From Python, send these with any Redis client:
 ```python
 import redis
 
-r = redis.Redis(host="127.0.0.1", port=6379, decode_responses=True, protocol=2)
+r = redis.Redis(host="127.0.0.1", port=6379, decode_responses=True)
 doc_id, version, chunks = r.execute_command(
     "DOC.INGEST", "s3://kb/france.md", "text/markdown",
     "Paris is the capital of France. The Seine runs through it.")

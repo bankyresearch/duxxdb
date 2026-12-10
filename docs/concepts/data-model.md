@@ -52,4 +52,4 @@ Structured fields such as metadata and annotations are free-form JSON.
 
 ## Change events
 
-Memory writes publish an event on channel `memory.<key>`: `{"table":"memory","key":...,"row_id":...,"kind":"insert|update|delete"}`. Subscribe with `PSUBSCRIBE` on RESP or `Subscribe` on gRPC. Only memory events reach subscribers today. See [Pub/sub](../primitives/pubsub.md).
+Writes publish an event on channel `<table>.<key>`: `{"table":...,"key":...,"row_id":...,"kind":"insert|update|delete"}`. Memory writes use `memory.<key>`; the other stores use `trace.<trace_id>`, `prompt.<name>`, `dataset.<name>`, `eval.<run_id>`, `replay.<id>`, `cost.<tenant>` and `cost.alerts.<tenant>`. Subscribe with `SUBSCRIBE` or `PSUBSCRIBE` on RESP, which carries every store's events (only memory events in 0.5.0 and earlier), or `Subscribe` on gRPC, which carries memory events. See [Pub/sub](../primitives/pubsub.md).

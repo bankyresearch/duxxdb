@@ -70,10 +70,11 @@ Generate a token with `openssl rand -hex 32`.
     The release workflow (`.github/workflows/release.yml`) pushes a
     multi-arch (amd64 and arm64) image for each release tag to
     `ghcr.io/bankyresearch/duxxdb:<tag>` and moves `:latest`. The compose
-    file and Kubernetes manifest
-    still default to `ghcr.io/bankyresearch/duxxdb:v0.2.2`. Set
-    `DUXX_IMAGE` (Compose) or edit the `image:` line (Kubernetes) to the
-    release you have tested, for example `v0.5.0`, rather than `latest`.
+    file and Kubernetes manifest default to
+    `ghcr.io/bankyresearch/duxxdb:v0.5.0` (files from the v0.5.0 tag and
+    earlier still name `v0.2.2`). Set `DUXX_IMAGE` (Compose) or edit the
+    `image:` line (Kubernetes) to the release you have tested, rather
+    than `latest`.
 
 ## Docker Compose
 
@@ -126,26 +127,30 @@ To enable TLS, mount certificates into the container and add
 
 ## Shutdown signal
 
-`duxx-server` drains in-flight connections for `--drain-secs` (default 30)
-and then commits the text index and writes the HNSW dump, so the next
-start can skip the index rebuild. In the current source
-(`crates/duxx-server/src/main.rs`) the shutdown handler waits for
-Ctrl+C, which on Linux is `SIGINT`. The packaged Docker, Compose, systemd
-and Kubernetes files send `SIGTERM`, which ends the process without that
-drain.
+`duxx-server` shuts down gracefully on `SIGINT` (Ctrl+C) or `SIGTERM`: it
+stops accepting connections, drains in-flight ones for `--drain-secs`
+(default 30), then commits the text index and writes the HNSW dump, so
+the next start can skip the index rebuild. `duxx-grpc` stops and saves
+its indexes on the same signals; it has no drain window. On Windows,
+both react to Ctrl+C, Ctrl+Break, closing the console window, logoff and
+system shutdown. Windows allows only a few seconds after a close, logoff
+or shutdown event, so a long drain may be cut short there.
 
-Rows written to `dir:` or `redb:` storage are on disk either way; what you
-lose without the drain is the fast restart, because indexes are repaired or
-rebuilt from the rows on the next open. If fast restarts matter, send
-`SIGINT` instead:
+`SIGTERM` is what `docker stop`, Compose, systemd and Kubernetes send, so
+the packaged files need no extra settings. Keep the orchestrator's grace
+period longer than `--drain-secs`; the packaged files do
+(`stop_grace_period: 35s` in Compose, `TimeoutStopSec=45s` in the systemd
+unit, `terminationGracePeriodSeconds: 45` in Kubernetes).
 
-- Docker: `docker run --stop-signal SIGINT ...`, or `stop_signal: SIGINT`
-  in Compose.
-- systemd: `KillSignal=SIGINT` in a drop-in (`systemctl edit duxxdb`).
-- Kubernetes: a `preStop` hook that sends `SIGINT` to PID 1's child, or a
-  custom image with `STOPSIGNAL SIGINT`.
-
-Keep the orchestrator's grace period longer than `--drain-secs`.
+!!! note "Fixed in 0.5.1"
+    0.5.0 and earlier handled only `SIGINT` (Ctrl+C on Windows). `SIGTERM`
+    ended the process without the drain or the index save. Rows written
+    to `dir:` or `redb:` storage were on disk either way, but the indexes
+    were repaired or rebuilt from the rows on the next start. Upgrading
+    fixes it. On 0.5.0, send `SIGINT` instead: `docker run --stop-signal
+    SIGINT` (or `stop_signal: SIGINT` in Compose), `KillSignal=SIGINT` in
+    a systemd drop-in (`systemctl edit duxxdb`), or a custom image with
+    `STOPSIGNAL SIGINT` for Kubernetes.
 
 ## Kubernetes
 

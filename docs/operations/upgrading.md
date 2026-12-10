@@ -78,6 +78,94 @@ pre-upgrade snapshot with `duxx-snapshot restore --force`. Restoring the
 snapshot matters if the new version wrote anything the old one does not
 understand. Writes made after the upgrade are lost on rollback.
 
+## Upgrading from 0.5.0 to 0.5.1
+
+0.5.1 is a fix release. It doesn't change the on-disk layout or the wire
+protocol version, so the upgrade is a binary swap; the Python package
+changes too, so upgrade `duxxdb` with the server. One fix changes the
+meaning of returned values.
+
+### Search and clustering scores are similarities (breaking)
+
+`PROMPT.SEARCH` and `DATASET.SEARCH` (and `PromptRegistry.search`,
+`DatasetRegistry.search`, `ServerClient.prompts.search` and
+`ServerClient.datasets.search`) now return the cosine similarity as the
+score, clamped to 0–1: higher is closer, and an exact match scores about
+1.0. 0.5.0 and earlier returned `1 − similarity`, so an exact match
+scored about 0.0. The member `similarity` of `EVAL.CLUSTER_FAILURES` and
+`COST.CLUSTER_EXPENSIVE` changes the same way.
+
+The order of search results was already best first and doesn't change.
+What to check:
+
+- Code that sorted hits by `score` ascending, or kept hits with
+  `score <= x`, must now sort descending or keep `score >= 1 - x`.
+- Code that converted with `1 - score` to get a similarity must drop the
+  conversion.
+- Clustering in 0.5.0 compared `sim_threshold` with the inverted value,
+  so identical failures or requests were not grouped and dissimilar ones
+  could be. The defaults (0.8 for eval, 0.7 for cost) are unchanged and
+  now mean what they say. If you tuned `sim_threshold` against 0.5.0
+  results, start again from the default.
+
+See [Prompts](../primitives/prompts.md#search-results),
+[Datasets](../primitives/datasets.md#search-results),
+[Evaluation](../primitives/eval.md#clustering-failures) and
+[Cost](../primitives/cost.md#queries).
+
+### `ServerClient` field renames
+
+Some `duxxdb.server` dataclasses used field names the server doesn't
+send, so the values were lost. They now use the server's names. The old
+names remain as read-only aliases, so existing code keeps working (and
+now gets real values):
+
+| Class | New field | Old name (alias) |
+|---|---|---|
+| `CostBucket` (`cost.aggregate()`) | `count`, `total_usd`, `mean_usd` | `entries`, `cost_usd` |
+| `CostCluster` (`cost.cluster_expensive()`) | `representative_entry_id`, `representative_input`, `total_usd` | `representative_id`, `representative_text`, `total_cost_usd` |
+| `CostAlert` (`cost.alerts()`) | `utilization` | none: `raised_at_unix_ns` was removed |
+| `ReplayDiff` (`replay.diff()`) | `invocation_diffs` | `per_step` |
+| `ReplayRun` | `created_at_unix_ns` | `started_at_unix_ns` |
+
+The aliases are properties, so they can't be passed to the constructor.
+Code that read `CostAlert.raised_at_unix_ns`, which was always 0, must
+stop. If you worked around these classes with
+`client.raw.execute_command`, the workaround still works.
+
+### Other fixes
+
+- **`SIGTERM` stops the servers gracefully.** `docker stop`, systemd and
+  Kubernetes now get the connection drain and the index save. If you set
+  `--stop-signal SIGINT`, `KillSignal=SIGINT` or a similar workaround for
+  0.5.0, you can remove it; leaving it is harmless. See
+  [Deployment](deployment.md#shutdown-signal).
+- **Per-command metrics are updated.** `duxx_resp_commands_total`,
+  `duxx_resp_command_duration_seconds`, `duxx_resp_remembers_total` and
+  `duxx_resp_recalls_total` start counting, and failed commands count as
+  `duxx_resp_errors_total{kind="command"}`. Alerts on the total of
+  `duxx_resp_errors_total` across kinds will see the new kind. See
+  [Metrics](../reference/metrics.md#metrics).
+- **Pub/sub delivers every store's events.** Subscribers with broad
+  patterns such as `PSUBSCRIBE *` now also receive trace, prompt,
+  dataset, eval, replay and cost events. Narrow the pattern (for example
+  `memory.*`) if a consumer expects only memory events. See
+  [Pub/sub](../primitives/pubsub.md#what-is-published).
+- **redis-py 8 works with the default client.** After `HELLO 3`, nil
+  replies are sent as RESP3 nulls; in 0.5.0 redis-py 8 clients hung or
+  timed out on any command that returned nil. Once every server is on
+  0.5.1, you can drop `protocol=2` from client URLs; leaving it is
+  harmless.
+- **`DuxxDBClient.ping()`** in `duxxdb-integrations` returns `True` on a
+  healthy server.
+- **Embedder endpoints are configurable.** `OPENAI_BASE_URL`,
+  `COHERE_BASE_URL` and `DUXX_EMBEDDER_DIM` are new and optional; without
+  them the embedders behave as before. See
+  [Embeddings](../concepts/embeddings.md#other-endpoints-and-dimensions).
+- The packaged Compose file and Kubernetes manifest default to the
+  `v0.5.0` image instead of `v0.2.2`. Set the image to the release you
+  deploy.
+
 ## Upgrading from 0.4.x to 0.5.0
 
 0.5.0 brings together the 0.4.x releases (lean rows, index repair on
@@ -109,8 +197,10 @@ searched every memory in the store.
 `HELLO 3` replies with a RESP3 map, `HELLO 2` or no version with the
 flat array, and other versions with `NOPROTO`. The reply also carries
 `duxx_protocol` (`1`). redis-py 8 and other clients that default to
-RESP3 now connect without `protocol=2`. Keep `protocol=2` while any
-client may still reach a 0.4.x server; it works with both. See
+RESP3 now complete the handshake without `protocol=2`, but 0.5.0 still
+sends nil replies in RESP2 form, which redis-py 8 can't read: any command
+that returns nil hangs or times out. Keep `protocol=2` with redis-py 8
+against 0.5.0, or upgrade to 0.5.1. See
 [RESP commands](../reference/resp-commands.md#hello).
 
 ### `--storage dir:` also persists the other primitives
