@@ -48,7 +48,8 @@ use resp::RespValue;
 use std::sync::Arc;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpListener;
-use tokio::sync::broadcast;
+use tokio_stream::wrappers::{errors::BroadcastStreamRecvError, BroadcastStream};
+use tokio_stream::{StreamExt as _, StreamMap};
 
 pub const SERVER_NAME: &str = "duxxdb";
 pub const SERVER_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -733,7 +734,7 @@ impl Server {
                                 ack.write_to(&mut out);
                                 socket.write_all(&out).await?;
                                 if state.rx.is_none() {
-                                    state.rx = Some(self.memory.subscribe());
+                                    state.rx = Some(self.subscribe_all());
                                 }
                                 if !state.exact.contains(&channel) {
                                     state.exact.push(channel);
@@ -753,7 +754,7 @@ impl Server {
                                 ack.write_to(&mut out);
                                 socket.write_all(&out).await?;
                                 if state.rx.is_none() {
-                                    state.rx = Some(self.memory.subscribe());
+                                    state.rx = Some(self.subscribe_all());
                                 }
                                 if !state.patterns.contains(&pattern) {
                                     state.patterns.push(pattern);
@@ -799,9 +800,9 @@ impl Server {
                                 return Ok(());
                             }
                         }
-                        recv = rx.recv() => {
+                        recv = rx.next() => {
                             match recv {
-                                Ok(event) => {
+                                Some((_, Ok(event))) => {
                                     let event_channel = event.channel();
                                     // Exact subscriptions: match channel exactly OR by table name
                                     // (so existing `SUBSCRIBE memory` keeps receiving keyed events).
@@ -822,10 +823,10 @@ impl Server {
                                         }
                                     }
                                 }
-                                Err(broadcast::error::RecvError::Lagged(n)) => {
-                                    tracing::warn!(missed = n, "subscriber lagged; events lost");
+                                Some((source, Err(BroadcastStreamRecvError::Lagged(n)))) => {
+                                    tracing::warn!(source, missed = n, "subscriber lagged; events lost");
                                 }
-                                Err(broadcast::error::RecvError::Closed) => {
+                                None => {
                                     state.rx = None;
                                 }
                             }
@@ -1628,6 +1629,22 @@ impl Server {
             RespValue::bulk(next_cursor),
             RespValue::Array(items),
         ]))
+    }
+
+    /// One stream of change events from every store: memory, traces,
+    /// prompts, datasets, evals, replay and cost. Pub/sub subscribers read
+    /// from this, so `PSUBSCRIBE prompt.*` sees prompt changes just as
+    /// `PSUBSCRIBE memory.*` sees memory writes.
+    fn subscribe_all(&self) -> ChangeStreams {
+        let mut streams = StreamMap::new();
+        streams.insert("memory", BroadcastStream::new(self.memory.subscribe()));
+        streams.insert("trace", BroadcastStream::new(self.traces.subscribe()));
+        streams.insert("prompt", BroadcastStream::new(self.prompts.subscribe()));
+        streams.insert("dataset", BroadcastStream::new(self.datasets.subscribe()));
+        streams.insert("eval", BroadcastStream::new(self.evals.subscribe()));
+        streams.insert("replay", BroadcastStream::new(self.replays.subscribe()));
+        streams.insert("cost", BroadcastStream::new(self.costs.subscribe()));
+        streams
     }
 
     fn cmd_subscribe(&self, args: &[RespValue]) -> Response {
@@ -3716,10 +3733,13 @@ pub enum Response {
 /// Per-connection subscription state.
 #[derive(Default)]
 struct SubState {
-    rx: Option<broadcast::Receiver<ChangeEvent>>,
+    rx: Option<ChangeStreams>,
     exact: Vec<String>,
     patterns: Vec<String>,
 }
+
+/// Change events from every store, merged (see [`Server::subscribe_all`]).
+type ChangeStreams = StreamMap<&'static str, BroadcastStream<ChangeEvent>>;
 
 impl SubState {
     fn is_subscribed(&self) -> bool {
@@ -4761,6 +4781,85 @@ mod tests {
             .write_all(cert.key_pair.serialize_pem().as_bytes())
             .unwrap();
         (dir, cert_path, key_path)
+    }
+
+    /// Pub/sub delivers changes from every store, not only memory writes.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn psubscribe_receives_prompt_events() {
+        let server = Server::new();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = format!("{}", listener.local_addr().unwrap());
+        drop(listener);
+        {
+            let s = server.clone();
+            let a = addr.clone();
+            tokio::spawn(async move {
+                let _ = s
+                    .serve_with_shutdown(
+                        &a,
+                        tokio::time::sleep(std::time::Duration::from_secs(10)),
+                        std::time::Duration::from_secs(1),
+                    )
+                    .await;
+            });
+        }
+        let connect = || async {
+            for _ in 0..100 {
+                if let Ok(c) = tokio::net::TcpStream::connect(&addr).await {
+                    return c;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+            panic!("server did not start");
+        };
+        let mut sub = connect().await;
+        sub.write_all(
+            b"*2
+$10
+PSUBSCRIBE
+$1
+*
+",
+        )
+        .await
+        .unwrap();
+        let mut buf = vec![0u8; 4096];
+        let n = sub.read(&mut buf).await.unwrap();
+        assert!(String::from_utf8_lossy(&buf[..n]).contains("psubscribe"));
+
+        let mut writer = connect().await;
+        writer
+            .write_all(
+                b"*3
+$10
+PROMPT.PUT
+$8
+greeting
+$5
+hello
+",
+            )
+            .await
+            .unwrap();
+        let n = writer.read(&mut buf).await.unwrap();
+        assert!(
+            !buf[..n].starts_with(b"-"),
+            "PROMPT.PUT failed: {:?}",
+            &buf[..n]
+        );
+
+        let mut seen = String::new();
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !seen.contains("prompt.greeting") {
+            let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+            let n = tokio::time::timeout(left, sub.read(&mut buf))
+                .await
+                .expect("no prompt event reached the subscriber")
+                .unwrap();
+            seen.push_str(&String::from_utf8_lossy(&buf[..n]));
+        }
+        assert!(seen.contains("pmessage"));
+        assert!(seen.contains(r#""table":"prompt""#));
     }
 
     /// Drive a full RESP-over-TLS round-trip against a `Server` built
