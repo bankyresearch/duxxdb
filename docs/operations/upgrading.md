@@ -24,8 +24,10 @@ breaking, and read the release notes first.
 
 ## Upgrade procedure
 
-The on-disk layout of a `dir:` store has been stable since v0.2.2 (redb
-rows, tantivy index, HNSW dump, and Phase 7 redb files). The upgrade is a
+The on-disk layout of a `dir:` store (redb rows, tantivy index, HNSW
+dump, and Phase 7 redb files) has been stable since v0.2.2. 0.5.0 adds
+fields to each memory row and still reads rows in the older layout (see
+[Existing `dir:` stores](#existing-dir-stores)), so the upgrade is a
 binary swap:
 
 === "systemd / .deb"
@@ -76,31 +78,99 @@ pre-upgrade snapshot with `duxx-snapshot restore --force`. Restoring the
 snapshot matters if the new version wrote anything the old one does not
 understand. Writes made after the upgrade are lost on rollback.
 
-## Release lines: master and 0.4.x
+## Upgrading from 0.4.x to 0.5.0
 
-!!! note "Two lines of development"
-    Releases v0.4.1, v0.4.2 and v0.4.3 (and the matching `duxxdb` 0.4.3
-    Python package and release binaries) were cut from a `release/0.4.x`
-    branch, not from `master`. `master` still declares version `0.4.0` in
-    `Cargo.toml` but contains newer, unreleased work. The two lines differ:
+0.5.0 brings together the 0.4.x releases (lean rows, index repair on
+open, the `words` tokenizer) and the features developed after 0.4.0
+(metadata, filters, erasure, batch and idempotent writes, key-scoped
+recall). Read these notes before you upgrade.
 
-| Feature | v0.4.1 to v0.4.3 releases | master (unreleased) |
-|---|---|---|
-| `DUXX_LEAN_ROWS=1`: keep row text and embeddings on disk rather than in RAM, for persistent stores (0.4.1) | Yes | No |
-| Open repairs stale indexes instead of re-adding every row (0.4.2) | Yes | No |
-| `DUXX_TEXT_TOKENIZER=words`: keep Indian-script words whole; the text index is rebuilt once when the setting changes (0.4.3) | Yes | No |
-| Idempotent, batch and metadata writes (`REMEMBER.IDEM`, `REMEMBER.BATCH`, `REMEMBER.META`) | No | Yes |
-| `RECALL.FILTER`, `MEMORY.SCAN` | No | Yes |
-| `FORGET`, `FORGET.KEY`, `FORGET.OLDER`, and `--auto-compact-ratio` / `DUXX_AUTO_COMPACT_RATIO` | No | Yes |
-| Usage-reinforced retention utility | No | Yes |
-| gRPC `RememberBatch`, `Scan`, `Erase`; MCP `forget_by_key` | No | Yes |
-| `duxx_protocol` field in `HELLO` (protocol version 1, shared by RESP, gRPC and MCP) | No | Yes |
+### Recall is scoped to the key (breaking)
 
-If you upgrade from a 0.4.x release to a build of master, the release-only
-settings above are not recognised. `DUXX_LEAN_ROWS` and
-`DUXX_TEXT_TOKENIZER` are environment variables, so master ignores them
-silently rather than failing; a store that relied on the `words`
-tokenizer will be searched with the default tokenizer.
+`RECALL`, `RECALL.FILTER`, gRPC `Recall`, the MCP `recall` tool and
+`recall` in the Python, Node and Rust APIs now return only memories
+stored under the key you pass. In 0.4.x the key was ignored and recall
+searched every memory in the store.
+
+- If your application stored memories under several keys and recalled
+  them together, store them under one key, or call each key separately
+  and merge the results. In embedded Rust,
+  `MemoryStore::recall_all_keys(query_text, query_vec, k)` searches
+  across keys.
+- If you filtered results by key on the client, that filter now has
+  nothing to remove; it can stay.
+- The key still isn't an access boundary: a client with `read` access
+  can recall any key. Keep tenants that must not see each other's data
+  in separate stores. See [Memory](../primitives/memory.md#keys-and-isolation).
+
+### `HELLO` and RESP3 clients
+
+`HELLO` now follows `HELLO [protover [AUTH user token] [SETNAME name]]`.
+`HELLO 3` replies with a RESP3 map, `HELLO 2` or no version with the
+flat array, and other versions with `NOPROTO`. The reply also carries
+`duxx_protocol` (`1`). redis-py 8 and other clients that default to
+RESP3 now connect without `protocol=2`. Keep `protocol=2` while any
+client may still reach a 0.4.x server; it works with both. See
+[RESP commands](../reference/resp-commands.md#hello).
+
+### `--storage dir:` also persists the other primitives
+
+With `--storage dir:<path>` (or `DUXX_STORAGE=dir:<path>`) and no
+`--phase7-storage`, `duxx-server` now stores traces, prompts, datasets,
+evals, replay and cost under `<path>/phase7`. In 0.4.x they stayed in
+memory unless `--phase7-storage` was set.
+
+- If you already set `--phase7-storage` or `DUXX_PHASE7_STORAGE`,
+  nothing changes.
+- Otherwise, expect a new `phase7` directory and more disk writes: each
+  change to those primitives is a redb transaction. Snapshots of the
+  `dir:` store include it.
+- To keep the 0.4.x behaviour, pass `--phase7-storage memory`.
+
+### Existing `dir:` stores
+
+Existing `dir:` stores open unchanged; there is nothing to migrate.
+0.5.0 stores more fields in each memory row (`kind`, `tags`, `provenance`
+and the usage counters). Rows written by earlier versions don't have them
+and load with no metadata and zero usage counters. New rows are written
+in the new layout beside the old ones. Take a snapshot before upgrading
+anyway.
+
+Going back also works: a 0.4.x binary reads rows written by 0.5.0 and
+ignores the new fields.
+
+### Optional: the compact vector index
+
+`DUXX_VECTOR_INDEX=compact` switches a persistent store to a vector
+index that uses about a tenth of the memory per point. It's off by
+default. When you turn it on, the existing `hnsw_rs` files are left in
+place and the compact index is built from the rows on the next start,
+which takes time proportional to the number of memories. Turning it off
+again goes back to the `hnsw_rs` files and adds the rows they're
+missing. See [Vector index](../concepts/hybrid-recall.md#vector-index).
+
+### Carried over from 0.4.1 to 0.4.3
+
+These work as they did in 0.4.3. If you upgrade from 0.4.0, they're new:
+
+| Feature | Since |
+|---|---|
+| `DUXX_LEAN_ROWS=1`: keep row text and embeddings on disk rather than in RAM, for persistent stores. In 0.5.0 lean rows also keep `kind`, `tags`, `provenance` and the usage counters in memory. | 0.4.1 |
+| Opening a store repairs stale indexes instead of re-adding every row | 0.4.2 |
+| `DUXX_TEXT_TOKENIZER=words`: keep Indian-script words whole; the text index is rebuilt once when the setting changes | 0.4.3 |
+
+### New in 0.5.0
+
+| Feature | Where |
+|---|---|
+| Idempotent, batch and metadata writes | `REMEMBER.IDEM`, `REMEMBER.BATCH`, `REMEMBER.META`; gRPC `RememberBatch` and `RememberRequest` fields; Python and Rust |
+| Structured recall filters and keyset scan | `RECALL.FILTER`, `MEMORY.SCAN`; gRPC `Recall` filter fields and `Scan` |
+| Erasure by id, key or age, and retention windows | `FORGET`, `FORGET.KEY`, `FORGET.OLDER`; gRPC `Erase`; MCP `forget_by_key`; Python and Rust `set_retention` |
+| Automatic compaction threshold | `--auto-compact-ratio` / `DUXX_AUTO_COMPACT_RATIO` |
+| Usage-reinforced retention | Eviction under a row cap favours recalled memories |
+| Compact vector index | `DUXX_VECTOR_INDEX`, `DUXX_VECTOR_EF` |
+| More `INFO` fields | `vector_index`, `vector_index_bytes`, `row_map_bytes` |
+| Command-schema version | `duxx_protocol` in `HELLO`, `protocol_version` in gRPC `Stats`, `duxxProtocol` in MCP `initialize` |
 
 ## Version-specific notes
 
@@ -155,7 +225,7 @@ backward compatible on the wire.
   and write them back with `PROMPT.PUT` afterwards.
 - **Use `dir:`, not `redb:`.** `--phase7-storage redb:<file>` is rejected
   with `single-file redb mode is not yet supported for --phase7-storage`.
-  This is still the case on master.
+  This is still the case in 0.5.0.
 - **Python:** `duxxdb.PromptRegistry` and, from v0.2.1, native classes
   for the other Phase 7 primitives are available. The pure-Python
   `duxxdb.server.ServerClient` keeps working.

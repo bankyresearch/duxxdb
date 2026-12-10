@@ -14,7 +14,7 @@ pip install duxxdb            # embedded classes
 pip install duxxdb redis      # add redis-py for ServerClient
 ```
 
-PyPI ships prebuilt wheels, so you don't need a Rust toolchain. The current release is 0.4.3.
+PyPI ships prebuilt wheels, so you don't need a Rust toolchain. The current release is 0.5.0; pin it with `pip install duxxdb==0.5.0`.
 
 ## Memory
 
@@ -106,8 +106,8 @@ version = client.prompts.put("support", "You are a support agent.")
 print(client.prompts.get("support"))
 ```
 
-!!! warning "Use `protocol=2`"
-    redis-py 8 negotiates RESP3 by default, which DuxxDB doesn't speak, and fails with `AttributeError: 'list' object has no attribute 'get'`. Keep `?protocol=2` in the URL, or pass `redis_client=redis.Redis(..., protocol=2)`. Servers built from `master` answer `HELLO 3` correctly, so this isn't needed there.
+!!! warning "Use `protocol=2` with 0.4.x servers"
+    redis-py 8 negotiates RESP3 by default. A 0.5.0 server answers `HELLO 3`, so this works without extra settings. A 0.4.x server doesn't speak RESP3, and the handshake fails with `AttributeError: 'list' object has no attribute 'get'`. If you may connect to a 0.4.x server, keep `?protocol=2` in the URL, or pass `redis_client=redis.Redis(..., protocol=2)`; it works with 0.5.0 too.
 
 Memory and sessions have no typed wrapper on `ServerClient`. Send those commands through `client.raw`:
 

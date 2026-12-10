@@ -80,7 +80,7 @@ entries (default 50), groups them by similarity of `input_text`
 10) clusters, each with a representative entry, its members and their
 total cost.
 
-!!! warning "Known issue: clustering uses the inverted score (0.4.3 and master)"
+!!! warning "Known issue: clustering uses the inverted score (0.4.3 and 0.5.0)"
     Like eval failure clustering, it compares `sim_threshold` with the cosine *distance* rather than the similarity, so it groups dissimilar requests and splits near-identical ones. Treat the clusters as unreliable until this is fixed.
 
 ## Usage
@@ -127,14 +127,14 @@ total cost.
     print(cost.status("acme"), cost.alerts())
 
     # aggregate() and cluster_expensive() do not parse the server's reply
-    # correctly in duxxdb 0.4.3; read them with the raw client:
+    # correctly in duxxdb 0.4.3 and 0.5.0; read them with the raw client:
     groups = [json.loads(b) for b in client.raw.execute_command(
         "COST.AGGREGATE", "model", '{"tenant":"acme"}')]
     clusters = [json.loads(b) for b in client.raw.execute_command(
         "COST.CLUSTER_EXPENSIVE", '{"tenant":"acme"}')]
     ```
 
-    In duxxdb 0.4.3, `cost.aggregate()` returns buckets whose
+    In duxxdb 0.4.3 and 0.5.0, `cost.aggregate()` returns buckets whose
     `cost_usd` and `entries` are always 0, and `cost.cluster_expensive()`
     raises `TypeError`, because their dataclasses use different field
     names from the server's JSON.

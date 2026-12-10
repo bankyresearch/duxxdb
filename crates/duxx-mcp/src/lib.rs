@@ -227,7 +227,7 @@ impl McpServer {
                     "inputSchema": {
                         "type": "object",
                         "properties": {
-                            "key":   { "type": "string", "description": "Partition key (currently informational)." },
+                            "key":   { "type": "string", "description": "Partition key: recall returns only memories stored under it." },
                             "query": { "type": "string", "description": "Query string." },
                             "k":     { "type": "integer", "default": 10, "minimum": 1, "maximum": 100 }
                         },

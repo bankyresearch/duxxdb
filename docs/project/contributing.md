@@ -144,7 +144,8 @@ Conventions for these pages:
 
 - Use relative links between pages (`../operations/security.md`).
 - Check every flag, environment variable and command against the source,
-  and say when something applies only to master or only to a release.
+  and say when something is new in a release, or differs on `master`
+  from the latest release.
 - Use placeholders such as `<your-token>` for secrets.
 - Give performance numbers only with their hardware, dataset and
   configuration.

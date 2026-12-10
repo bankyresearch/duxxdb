@@ -5,7 +5,7 @@
 To run the server and call it, see [gRPC](../surfaces/grpc.md). For flags, see [Server configuration](server-config.md#duxx-grpc).
 
 !!! info "Version availability"
-    `RememberBatch`, `Scan` and `Erase`, and the fields marked *master only* below, are on `master` but not in the 0.4.3 release.
+    `RememberBatch`, `Scan` and `Erase`, and the fields marked *New in 0.5.0* below, aren't in 0.4.x. Recall is scoped to `key` since 0.5.0.
 
 ## Authentication
 
@@ -16,11 +16,11 @@ When the server runs with `--token`, every RPC must carry the metadata header `a
 | RPC | Request | Response | Purpose |
 |---|---|---|---|
 | `Remember` | `RememberRequest` | `RememberResponse` | Store one memory; returns its id. |
-| `RememberBatch` | `RememberBatchRequest` | `RememberBatchResponse` | *master only.* Store many memories in one call. |
+| `RememberBatch` | `RememberBatchRequest` | `RememberBatchResponse` | *New in 0.5.0.* Store many memories in one call. |
 | `Recall` | `RecallRequest` | `RecallResponse` | Top-k hybrid recall (vector + BM25, RRF-fused). |
-| `Scan` | `ScanRequest` | `ScanResponse` | *master only.* Page through all memories in id order. |
+| `Scan` | `ScanRequest` | `ScanResponse` | *New in 0.5.0.* Page through all memories in id order. |
 | `Compact` | `CompactRequest` | `CompactResponse` | Rebuild the index without tombstones. |
-| `Erase` | `EraseRequest` | `EraseResponse` | *master only.* Delete by key or by age. |
+| `Erase` | `EraseRequest` | `EraseResponse` | *New in 0.5.0.* Delete by key or by age. |
 | `Subscribe` | `SubscribeRequest` | stream of `ChangeEvent` | Stream memory change events. |
 | `Stats` | `StatsRequest` | `StatsResponse` | Store statistics. |
 | `Ping` | `PingRequest` | `PingResponse` | Liveness check; echoes the nonce. |
@@ -34,11 +34,11 @@ When the server runs with `--token`, every RPC must carry the metadata header `a
 | 1 | `key` | string | Partition key, such as a user id. |
 | 2 | `text` | string | Memory content. |
 | 3 | `embedding` | repeated float | Optional. Empty means the server embeds `text` itself. |
-| 4 | `idempotency_key` | string | *master only.* A repeat within the idempotency window returns the original id. |
-| 5 | `importance` | float | *master only.* 0 means the default, 1.0. |
-| 6 | `kind` | string | *master only.* |
-| 7 | `tags` | repeated string | *master only.* |
-| 8 | `provenance` | string | *master only.* |
+| 4 | `idempotency_key` | string | *New in 0.5.0.* A repeat within the idempotency window returns the original id. |
+| 5 | `importance` | float | *New in 0.5.0.* 0 means the default, 1.0. |
+| 6 | `kind` | string | *New in 0.5.0.* |
+| 7 | `tags` | repeated string | *New in 0.5.0.* |
+| 8 | `provenance` | string | *New in 0.5.0.* |
 
 `RememberResponse`: `id` (uint64).
 
@@ -50,13 +50,13 @@ When the server runs with `--token`, every RPC must carry the metadata header `a
 
 | # | Field | Type | Notes |
 |---|---|---|---|
-| 1 | `key` | string | In 0.4.x recorded but not used: recall searches all keys. On `master`, recall is scoped to this key. See [Memory](../primitives/memory.md). |
+| 1 | `key` | string | Recall returns only memories stored under this key. Changed in 0.5.0: in 0.4.x the key was ignored and recall searched all keys. See [Memory](../primitives/memory.md#keys-and-isolation). |
 | 2 | `query` | string | Query text, used for BM25 and, if `embedding` is empty, for the query vector. |
 | 3 | `embedding` | repeated float | Optional query vector. |
 | 4 | `k` | uint32 | Number of hits. 0 means 10. |
-| 5 | `filter_kind` | string | *master only.* Keep only this `kind`. |
-| 6 | `filter_tags_any` | repeated string | *master only.* Keep memories with any of these tags. |
-| 7 | `filter_within_secs` | double | *master only.* Keep memories created in the last N seconds. |
+| 5 | `filter_kind` | string | *New in 0.5.0.* Keep only this `kind`. |
+| 6 | `filter_tags_any` | repeated string | *New in 0.5.0.* Keep memories with any of these tags. |
+| 7 | `filter_within_secs` | double | *New in 0.5.0.* Keep memories created in the last N seconds. |
 
 `RecallResponse`: `hits` (repeated `MemoryHit`), best first.
 
@@ -68,8 +68,8 @@ When the server runs with `--token`, every RPC must carry the metadata header `a
 | 2 | `key` | string | |
 | 3 | `text` | string | |
 | 4 | `score` | float | RRF score. 0 for scans. |
-| 5–8 | `importance`, `kind`, `tags`, `provenance` | | *master only.* Metadata, empty or zero when unset. |
-| 9 | `access_count` | uint64 | *master only.* How often this memory has been recalled. 0 for scans. |
+| 5–8 | `importance`, `kind`, `tags`, `provenance` | | *New in 0.5.0.* Metadata, empty or zero when unset. |
+| 9 | `access_count` | uint64 | *New in 0.5.0.* How often this memory has been recalled. 0 for scans. |
 
 ### ScanRequest and ScanResponse
 
@@ -108,9 +108,9 @@ Set exactly one of `key` (string: erase every memory under this key) or `older_t
 | 2 | `sessions` | uint64 | |
 | 3 | `dim` | uint32 | Embedding dimension. |
 | 4 | `version` | string | Server version. |
-| 5 | `tombstone_ratio` | float | *master only.* |
-| 6 | `compactions` | uint64 | *master only.* |
-| 7 | `protocol_version` | uint32 | *master only.* DuxxDB command-schema version. |
+| 5 | `tombstone_ratio` | float | *New in 0.5.0.* |
+| 6 | `compactions` | uint64 | *New in 0.5.0.* |
+| 7 | `protocol_version` | uint32 | *New in 0.5.0.* DuxxDB command-schema version. |
 
 ### PingRequest and PingResponse
 

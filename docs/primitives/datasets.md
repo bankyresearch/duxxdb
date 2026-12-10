@@ -150,15 +150,15 @@ not random. `get` without a version returns the latest version.
 recall on the server and stores every hit as a row in a new version of
 `dataset_name`, returning that version. Each row's `annotations` record
 where it came from: `source` (`"memory.recall"`), `memory_id`, `key` and
-`score`. Recall is not filtered by key (see
-[Memory](memory.md#keys-are-not-partitions)), so hits can come from any
-key.
+`score`. Since 0.5.0 the recall is scoped to `key`, so every hit comes
+from that key (see [Memory](memory.md#keys-and-isolation)). In 0.4.x hits
+could come from any key.
 
 ## Search results
 
 Search returns up to `k` rows, best match first.
 
-!!! warning "Known issue: the score is a distance (0.4.3 and master)"
+!!! warning "Known issue: the score is a distance (0.4.3 and 0.5.0)"
     Hits come back best first, but the `score` field holds the cosine **distance** (`1 − similarity`, clamped to 0–1), not the similarity the source comments describe: an exact match scores 0.0 and an unrelated item scores near 1.0. Use the order of the results, or compute `1 − score` if you need a similarity. Don't sort by `score` descending; that puts the worst match first.
 
 ## Persistence

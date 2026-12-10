@@ -38,7 +38,7 @@ flowchart TB
 
 **Storage.** Rows live in a `Storage` implementation: in memory, or in a [redb](https://github.com/cberner/redb) file (an embedded, ACID key-value store). Rows are the source of truth; the indexes can always be rebuilt from them.
 
-**Indexes.** Each store keeps two indexes over its rows: an HNSW graph for vector similarity (`hnsw_rs`, cosine distance) and a tantivy inverted index for BM25 keyword search. In a `dir:` store, both are saved to disk on a clean shutdown.
+**Indexes.** Each store keeps two indexes over its rows: an HNSW graph for vector similarity (cosine distance; `hnsw_rs` by default, or the int8 [compact graph](hybrid-recall.md#vector-index) with `DUXX_VECTOR_INDEX=compact`) and a tantivy inverted index for BM25 keyword search. In a `dir:` store, both are saved to disk on a clean shutdown.
 
 **Query.** `duxx-query` runs both searches and fuses them with Reciprocal Rank Fusion. See [Hybrid recall](hybrid-recall.md).
 

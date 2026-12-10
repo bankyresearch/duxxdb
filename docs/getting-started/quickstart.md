@@ -1,6 +1,6 @@
 # Quickstart
 
-This page takes about five minutes. It shows both ways to use DuxxDB: embedded in Python, and as a server. Every command and output here was run against release 0.4.3.
+This page takes about five minutes. It shows both ways to use DuxxDB: embedded in Python, and as a server. The outputs shown were recorded with release 0.4.3; 0.5.0 ranks these examples the same way.
 
 ## Option A: embedded in Python
 
@@ -45,7 +45,7 @@ The refund memory ranks first in both the vector and the keyword search, so it g
 Start `duxx-server` from a [release archive](installation.md#release-binaries) or with Docker:
 
 ```bash
-docker run -d --name duxxdb -p 6379:6379 ghcr.io/bankyresearch/duxxdb:v0.4.3
+docker run -d --name duxxdb -p 6379:6379 ghcr.io/bankyresearch/duxxdb:v0.5.0
 # or
 duxx-server --addr 127.0.0.1:6379
 ```
@@ -67,7 +67,7 @@ $ redis-cli
    3) "My favourite colour is blue"
 ```
 
-Or from Python with redis-py. Note `protocol=2`, which redis-py 8 needs:
+Or from Python with redis-py. A 0.5.0 server accepts redis-py's default RESP3 handshake. `protocol=2` is only needed against 0.4.x servers, and it works with both:
 
 ```python
 import redis
@@ -93,7 +93,7 @@ print(r.execute_command("COST.TOTAL", "acme"))   # 0.000900
 
 This server is in memory, uses the toy `hash:32` embedder and has no authentication. Before you rely on it:
 
-- add `--storage dir:./data/duxx --phase7-storage dir:./data/phase7` to keep data ([Persistence](../concepts/persistence.md));
+- add `--storage dir:./data/duxx` to keep data; traces, prompts, datasets, evals, replay and cost go under `./data/duxx/phase7` ([Persistence](../concepts/persistence.md));
 - use `--embedder openai:text-embedding-3-small` or a Cohere model for semantic recall ([Embeddings](../concepts/embeddings.md));
 - set `--token` and TLS for anything beyond localhost ([Security](../operations/security.md)).
 

@@ -17,7 +17,7 @@ Whatever the packaging, a production `duxx-server` should run with:
 | Setting | Why |
 |---|---|
 | `DUXX_STORAGE=dir:/var/lib/duxxdb` | Full persistence: rows, the tantivy text index and the HNSW vector index under one directory. Without it, data lives in memory and is lost on exit. |
-| `DUXX_PHASE7_STORAGE=dir:/var/lib/duxxdb/phase7` | Persists trace, prompt, dataset, eval, replay and cost primitives. The default is in-memory. |
+| `DUXX_PHASE7_STORAGE=dir:/var/lib/duxxdb/phase7` | Persists trace, prompt, dataset, eval, replay and cost primitives. Since 0.5.0 this is the default when `DUXX_STORAGE=dir:/var/lib/duxxdb` is set, so the line is only needed for 0.4.x servers or a different path. |
 | `DUXX_TOKEN` or `DUXX_AUTH_KEYS` | Without either, the server accepts unauthenticated clients and logs a warning. |
 | `DUXX_METRICS_ADDR` | Enables the Prometheus `/metrics` and `/health` listener. Disabled by default. |
 | `--addr 0.0.0.0:6379` | The default listen address is `127.0.0.1:6379`, which is unreachable from outside a container or host. |
@@ -69,11 +69,11 @@ Generate a token with `openssl rand -hex 32`.
 !!! note "Published images"
     The release workflow (`.github/workflows/release.yml`) pushes a
     multi-arch (amd64 and arm64) image for each release tag to
-    `ghcr.io/bankyresearch/duxxdb:<tag>` and moves `:latest`; the v0.4.3
-    run completed successfully. The compose file and Kubernetes manifest
+    `ghcr.io/bankyresearch/duxxdb:<tag>` and moves `:latest`. The compose
+    file and Kubernetes manifest
     still default to `ghcr.io/bankyresearch/duxxdb:v0.2.2`. Set
     `DUXX_IMAGE` (Compose) or edit the `image:` line (Kubernetes) to the
-    release you have tested, for example `v0.4.3`, rather than `latest`.
+    release you have tested, for example `v0.5.0`, rather than `latest`.
 
 ## Docker Compose
 
@@ -231,13 +231,13 @@ journalctl -u duxxdb -f
 ## Debian package (.deb)
 
 Each release publishes an amd64 package, for example
-`duxx-server_0.4.3-1_amd64.deb` on the
-[v0.4.3 release page](https://github.com/bankyresearch/duxxdb/releases/tag/v0.4.3).
-Verify it against `duxxdb-v0.4.3-SHA256SUMS` before installing.
+`duxx-server_0.5.0-1_amd64.deb` on the
+[v0.5.0 release page](https://github.com/bankyresearch/duxxdb/releases/tag/v0.5.0).
+Verify it against `duxxdb-v0.5.0-SHA256SUMS` before installing.
 
 ```bash
-sha256sum -c --ignore-missing duxxdb-v0.4.3-SHA256SUMS
-sudo apt install ./duxx-server_0.4.3-1_amd64.deb
+sha256sum -c --ignore-missing duxxdb-v0.5.0-SHA256SUMS
+sudo apt install ./duxx-server_0.5.0-1_amd64.deb
 ```
 
 The package:

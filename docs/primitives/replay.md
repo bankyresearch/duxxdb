@@ -117,7 +117,7 @@ given step is applied.
     `{"kind": "other", "label": "..."}`. `record` wraps a non-dict,
     non-list output as `{"value": output}`.
 
-    In duxxdb 0.4.3, `ServerClient.replay.diff()` returns a `ReplayDiff`
+    In duxxdb 0.4.3 and 0.5.0, `ServerClient.replay.diff()` returns a `ReplayDiff`
     whose `per_step` list is always empty, because the server sends the
     steps as `invocation_diffs`. Read the diff with the raw client
     instead:

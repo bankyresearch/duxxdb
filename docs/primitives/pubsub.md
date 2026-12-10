@@ -27,7 +27,7 @@ Only **memory** events reach subscribers on the servers.
 
 The event is routed on channel `<table>.<key>`, for example
 `memory.alice`. Events carry ids, not text; call `RECALL` or
-`MEMORY.SCAN` (unreleased, on master) if you need the content.
+`MEMORY.SCAN` if you need the content.
 
 The trace, prompt, dataset, eval, replay and cost registries also
 publish events on their own buses (channels such as `trace.<trace_id>`

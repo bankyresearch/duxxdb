@@ -72,7 +72,7 @@ by size, largest first.
 Record `output_text` on every score if you want clustering to be
 useful.
 
-!!! warning "Known issue: clustering uses the inverted score (0.4.3 and master)"
+!!! warning "Known issue: clustering uses the inverted score (0.4.3 and 0.5.0)"
     The clustering compares the threshold against the cosine *distance* instead of the similarity. So it groups outputs that are at least `sim_threshold` apart and leaves near-identical outputs in separate clusters. In a check against 0.4.3, three identical failure outputs came back as three clusters, and an unrelated output was merged into one of them. Until this is fixed, treat cluster results as unreliable.
 
 ## Usage

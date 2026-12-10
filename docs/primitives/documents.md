@@ -20,7 +20,7 @@ text first and pass it in.
 | RESP (`duxx-server`) | yes: `DOC.INGEST`, `DOC.SEARCH`, `DOC.LIST`, `DOC.DELETE` |
 | Python, Node, gRPC, MCP | no |
 
-The `DOC.*` commands are in release 0.4.3.
+The `DOC.*` commands are in releases 0.4.3 and 0.5.0. Document search runs across every document; it isn't affected by the key scoping that 0.5.0 added to memory recall.
 
 ## Data model
 

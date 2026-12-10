@@ -1,6 +1,6 @@
 # Python API
 
-Reference for the `duxxdb` Python package (`pip install duxxdb`). It's generated from the 0.4.3 wheel on PyPI, with the differences on `master` called out. For a guided introduction, see [Python](../surfaces/python.md).
+Reference for the `duxxdb` Python package (`pip install duxxdb`). It describes the 0.5.0 package, with additions since 0.4.3 marked. For a guided introduction, see [Python](../surfaces/python.md).
 
 The package has two halves:
 
@@ -12,8 +12,8 @@ All classes are importable from the top-level package, for example `from duxxdb 
 !!! warning "Embeddings are your job in the embedded classes"
     The embedded `MemoryStore` and `ToolCache` take embeddings you compute yourself (lists of floats whose length equals `dim`). The registries (`PromptRegistry`, `DatasetRegistry`, `EvalRegistry`, `CostLedger`) embed text internally with the built-in hashing embedder of size `dim`. See [Embeddings](../concepts/embeddings.md).
 
-!!! warning "redis-py 8 and `ServerClient`"
-    redis-py 8 opens connections with RESP3 by default, and its handshake fails against DuxxDB with `AttributeError: 'list' object has no attribute 'get'`. Ask for RESP2 in the URL, or pass your own client:
+!!! warning "redis-py 8, `ServerClient` and 0.4.x servers"
+    redis-py 8 opens connections with RESP3 by default. A 0.5.0 server answers that handshake. Against a 0.4.x server it fails with `AttributeError: 'list' object has no attribute 'get'`; ask for RESP2 in the URL, or pass your own client:
 
     ```python
     from duxxdb import ServerClient
@@ -38,9 +38,14 @@ Constructor: `MemoryStore(dim, capacity=100000)`
 
 - `__len__(/)`: Return len().
 - `open_at(dim, capacity, dir)`: Open a fully-persistent store rooted at `dir`. Rows + tantivy BM25 index + HNSW dump all live under the directory, so a graceful close + reopen skips the index rebuild (sub-second cold start on the order of 100k memories).
-- `remember(key, text, embedding)`
-- `recall(key, query, embedding, k=10)`
+- `remember(key, text, embedding, idempotency_key=None, importance=None, kind=None, tags=None, provenance=None)`: store one memory and return its id. Metadata is ignored when `idempotency_key` is given; a repeat with the same `idempotency_key` within 24 hours returns the original id.
+- `recall(key, query, embedding, k=10, kind=None, tags_any=None, within_secs=None)`: hybrid recall over the memories stored under `key`, with optional structured filters applied before ranking.
+- `remember_batch(items)`: bulk insert of `(key, text, embedding)` tuples; returns the ids.
+- `scan(cursor=0, limit=10)`: returns `(next_cursor, hits)`; `next_cursor` is `None` at the end.
 - `forget(id)`: Forget one row by id. Returns True if the id existed.
+- `forget_by_key(key)` and `forget_older_than(seconds)`: subject erasure and age-based purge; return the count removed.
+- `set_retention(seconds=None)`: purge rows older than `seconds` on each write.
+- `set_reinforce_on_recall(enabled)`: when on (the default), each recall increments the returned rows' `access_count`, which makes frequently used memories resist eviction.
 - `set_max_rows(cap=None)`: Configure a soft maximum number of rows. When the cap is exceeded, every subsequent `remember` evicts the row with the lowest decayed importance until the count is back at the cap. Pass `None` to disable the cap.
 - `max_rows()`: Currently configured row cap, or None if unlimited.
 - `set_eviction_half_life(seconds)`: Set the half-life (in seconds) used by the cap eviction policy when weighting effective importance. Default 24h.
@@ -53,17 +58,8 @@ Constructor: `MemoryStore(dim, capacity=100000)`
 - `is_persistent()`: Whether this store is backed by durable on-disk storage.
 - `dim` (attribute)
 
-!!! info "Unreleased (on master)"
-    On `master`, `MemoryStore` also has the following. They aren't in 0.4.3.
-
-    - `remember(key, text, embedding, idempotency_key=None, importance=None, kind=None, tags=None, provenance=None)`: optional metadata and an idempotency key. Metadata is ignored when `idempotency_key` is given.
-    - `recall(key, query, embedding, k=10, kind=None, tags_any=None, within_secs=None)`: structured filters applied before ranking.
-    - `remember_batch(items)`: bulk insert of `(key, text, embedding)` tuples; returns the ids.
-    - `forget_by_key(key)` and `forget_older_than(seconds)`: subject erasure and age-based purge; return the count removed.
-    - `set_retention(seconds=None)`: purge rows older than `seconds` on each write.
-    - `set_reinforce_on_recall(enabled)`: when on (the default), each recall increments the returned rows' `access_count`, which makes frequently used memories resist eviction.
-    - `scan(cursor=0, limit=10)`: returns `(next_cursor, hits)`; `next_cursor` is `None` at the end.
-    - `MemoryHit` gains `importance`, `kind`, `tags`, `provenance` and `access_count`.
+!!! info "Changed in 0.5.0"
+    `recall` returns only memories stored under `key`; in 0.4.3 it searched every key. The metadata and idempotency arguments, the recall filters, `remember_batch`, `scan`, `forget_by_key`, `forget_older_than`, `set_retention`, `set_reinforce_on_recall` and the extra `MemoryHit` attributes are new in 0.5.0.
 
 ### `MemoryHit`
 
@@ -73,6 +69,7 @@ One recall result.
 - `id` (attribute)
 - `score` (attribute)
 - `text` (attribute)
+- `importance`, `kind`, `tags`, `provenance`, `access_count` (attributes, new in 0.5.0)
 
 ### `ToolCache`
 

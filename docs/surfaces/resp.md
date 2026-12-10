@@ -34,19 +34,19 @@ $ redis-cli -p 6379
 OK
 ```
 
-`RECALL` returns `[id, score, text]` rows, best first. In 0.4.x the `key` argument is stored with each memory but doesn't restrict recall: every memory is searched. On `master` (unreleased) recall returns only memories under that key. Partition by running separate servers, or filter on the client. See [Memory](../primitives/memory.md).
+`RECALL` returns `[id, score, text]` rows, best first, from the memories stored under the given key. Changed in 0.5.0: in 0.4.x the key didn't restrict recall, and every memory was searched. The key isn't an access boundary, so run separate servers for tenants that must not see each other's data. See [Memory](../primitives/memory.md#keys-and-isolation).
 
 ## Client libraries
 
-Use your language's Redis client and send DuxxDB commands through its generic command method. DuxxDB only speaks RESP2. A client that negotiates RESP3 by default sends `HELLO 3`, gets a RESP2 reply and fails, so ask such clients for RESP2.
+Use your language's Redis client and send DuxxDB commands through its generic command method. Since 0.5.0 the server answers `HELLO 3` with a RESP3 map, so clients that negotiate RESP3 by default connect without extra settings; every other reply uses RESP2 types, which RESP3 clients accept. Pub/sub messages are still sent as RESP2 arrays, not RESP3 push frames. A 0.4.x server only speaks RESP2: a client that sends `HELLO 3` gets a RESP2 reply and fails, so ask such clients for RESP2 there.
 
 | Language | Client | Send a command | Notes |
 |---|---|---|---|
-| Python | redis-py | `r.execute_command("RECALL", "alice", "query", 5)` | Create with `protocol=2` (or `?protocol=2` in the URL). redis-py 8 defaults to RESP3 and otherwise fails with `'list' object has no attribute 'get'`. |
-| Python | `duxxdb.ServerClient` | `client.prompts.get("support")` | Typed wrapper over redis-py; same `protocol=2` rule. See [Python](python.md#serverclient). |
+| Python | redis-py | `r.execute_command("RECALL", "alice", "query", 5)` | Against a 0.4.x server, create with `protocol=2` (or `?protocol=2` in the URL). redis-py 8 defaults to RESP3 and otherwise fails with `'list' object has no attribute 'get'`. `protocol=2` also works with 0.5.0. |
+| Python | `duxxdb.ServerClient` | `client.prompts.get("support")` | Typed wrapper over redis-py; same `protocol=2` rule for 0.4.x servers. See [Python](python.md#serverclient). |
 | Node.js | node-redis | `await client.sendCommand(["RECALL", "alice", "query", "5"])` | |
 | Node.js | ioredis | `await redis.call("RECALL", "alice", "query", 5)` | |
-| Go | go-redis | `rdb.Do(ctx, "RECALL", "alice", "query", 5)` | Set `Protocol: 2` in `redis.Options` if your version defaults to RESP3. |
+| Go | go-redis | `rdb.Do(ctx, "RECALL", "alice", "query", 5)` | Against a 0.4.x server, set `Protocol: 2` in `redis.Options` if your version defaults to RESP3. |
 | Any | redis-cli | `RECALL alice "query" 5` | |
 
 ```python

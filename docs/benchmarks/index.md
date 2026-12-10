@@ -69,7 +69,7 @@ contains these groups:
 | `insert` | One `remember` into an empty store (text-index commit plus HNSW insert) |
 | `bulk_insert` | Ingesting 100 and 1,000 memories, one `remember` at a time compared with the batch API |
 | `recall_after_churn` | Recall on a 10,000-memory store after about half the rows are deleted, before and after compaction |
-| `recall_filtered` | Recall on 5,000 memories, unfiltered and with a structured filter (master only) |
+| `recall_filtered` | Recall on 5,000 memories, unfiltered and with a structured filter |
 
 Use these for before-and-after comparisons on the same machine. The
 contribution guide asks that changes do not regress them by more than
@@ -77,9 +77,22 @@ contribution guide asks that changes do not regress them by more than
 
 To run one group: `cargo bench -p duxx-bench -- recall`.
 
-These groups are from master. The batch, metadata-filter and compaction
-APIs they use are not in the v0.4.3 release, so check out master to run
-them all.
+Some APIs these groups use, such as batch insert and metadata filters,
+are new in 0.5.0, so run them from v0.5.0 or later.
+
+To compare the two vector indexes (see
+[Vector index](../concepts/hybrid-recall.md#vector-index)) on your own
+text, run the `vector_compare` example once per kind:
+
+```bash
+cargo run --release -p duxx-index --example vector_compare -- <corpus> <hnsw|compact> [dim]
+```
+
+`<corpus>.docs` and `<corpus>.queries` hold length-prefixed UTF-8
+strings (a little-endian `u32` length, then the bytes). It embeds every
+text with the `hash` embedder and reports build speed, recall against
+exact `f32` cosine, search latency and, on Linux, the resident memory
+the index adds.
 
 ## The comparative harness
 

@@ -66,7 +66,7 @@ long-lived pooled connections they can lag well behind the real values.
 **Not working:** `duxx_resp_commands_total`,
 `duxx_resp_command_duration_seconds`, `duxx_resp_remembers_total` and
 `duxx_resp_recalls_total` are registered but never incremented, so they
-always read zero (confirmed in the master source and against the v0.4.3
+always read zero (confirmed in the 0.5.0 source and against the v0.4.3
 binary). Do not build dashboards or alerts on them. Measure request rate
 and latency on the client side instead.
 
@@ -93,7 +93,7 @@ annotation-based discovery.
 | Near the connection cap | `duxx_resp_active_connections > 0.8 * <your DUXX_MAX_CONNECTIONS>` |
 | Connections being rejected | `rate(duxx_resp_errors_total{kind="conn_limit"}[5m]) > 0` |
 | Many connection errors | `rate(duxx_resp_errors_total{kind="conn"}[5m]) > <baseline>` |
-| Index bloat after deletes (approximate; the gauge lags) | `duxx_resp_memory_tombstone_ratio > 0.3`; run `COMPACT`, or set `--auto-compact-ratio` on master |
+| Index bloat after deletes (approximate; the gauge lags) | `duxx_resp_memory_tombstone_ratio > 0.3`; run `COMPACT`, or set `--auto-compact-ratio` |
 | Approaching the memory cap (approximate; the gauge lags) | `duxx_resp_memory_count > 0.9 * <your DUXX_MAX_MEMORIES>` |
 
 ## Health checks

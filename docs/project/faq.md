@@ -1,7 +1,7 @@
 # FAQ
 
-Answers here were checked against the source on master and the v0.4.3
-release. Where the two differ, the answer says so.
+Answers here describe release 0.5.0 and were checked against its source.
+Where 0.4.x behaves differently, the answer says so.
 
 ## General
 
@@ -51,8 +51,9 @@ Yes, for the RESP server. Generic Redis commands such as `SET`, `GET` and
 `DEL` work, and DuxxDB commands such as `REMEMBER` and `RECALL` are sent as
 raw commands (`execute_command` in redis-py). Two practical notes:
 
-- redis-py 8 and later default to RESP3, which fails during the handshake.
-  Pass `protocol=2`. The project's own CI pins `redis>=5.0,<7.0`.
+- redis-py 8 and later default to RESP3. A 0.5.0 server answers the
+  RESP3 handshake; against a 0.4.x server it fails, so pass `protocol=2`
+  there. The project's own CI pins `redis>=5.0,<7.0`.
 - With authentication on, pass the token as the client's `password`.
 
 See [RESP surface](../surfaces/resp.md) and
@@ -83,7 +84,7 @@ your agent host to launch it. See [MCP surface](../surfaces/mcp.md).
 ### How do I move data in from another vector store?
 
 Export rows and embeddings from the old store, write them with `REMEMBER`
-(or the batch API on master, or `MemoryStore.remember` when embedded), then
+(or `REMEMBER.BATCH`, or `MemoryStore.remember` and `remember_batch` when embedded), then
 switch your read path. There is no bulk import tool. `duxx-export` writes
 Parquet out of DuxxDB, not into it.
 
@@ -138,9 +139,11 @@ current shutdown handler reacts to `SIGINT` (Ctrl+C); see
 The vector index and text index live in memory, plus each embedding at
 4 bytes per dimension. A 1536-dimension embedding is 6 KiB on its own, so a
 million such memories need well over 6 GiB. Measure with your own data
-and set `--max-memories` as a guard. The v0.4.x releases add
-`DUXX_LEAN_ROWS=1`, which keeps row text and embeddings on disk rather than
-in RAM (not on master).
+and set `--max-memories` as a guard. For persistent stores,
+`DUXX_LEAN_ROWS=1` keeps row text and embeddings on disk rather than in
+RAM, and `DUXX_VECTOR_INDEX=compact` cuts the vector index to about 270
+bytes per 128-dimension point. See
+[Memory footprint](../primitives/memory.md#memory-footprint).
 
 ### How fast is recall?
 
@@ -166,9 +169,9 @@ always plain HTTP.
 
 DuxxDB stores what you give it and does not classify or redact it. Encrypt
 the data volume at the filesystem or cloud layer, use TLS, keep the server
-on a private network and apply your own retention. Master adds `FORGET`,
-`FORGET.KEY` and `FORGET.OLDER` for deletion and `COMPACT` to purge deleted
-rows from the indexes. Compliance is a property of your deployment.
+on a private network and apply your own retention. `FORGET`,
+`FORGET.KEY` and `FORGET.OLDER` (new in 0.5.0) delete rows, and `COMPACT`
+purges deleted rows from the indexes. Compliance is a property of your deployment.
 
 ## Licensing
 

@@ -29,7 +29,7 @@ In-process long-term memory with hybrid recall. You supply the embeddings.
 | `remember` | `remember(key: string, text: string, embedding: number[]): number` | Returns the new id. Throws if `embedding.length !== dim`. |
 | `recall` | `recall(key: string, query: string, embedding: number[], k?: number): MemoryHit[]` | Hybrid recall, best first. `k` defaults to 10. Throws on a dimension mismatch. |
 
-`MemoryHit` is `{ id: number, key: string, text: string, score: number }`. In 0.4.x, as in every surface, recall searches all memories and the `key` argument doesn't filter results; `master` scopes recall to the key. See [Memory](../primitives/memory.md).
+`MemoryHit` is `{ id: number, key: string, text: string, score: number }`. `recall` returns only memories stored under `key`. Changed in 0.5.0: in 0.4.x the key didn't filter results. See [Memory](../primitives/memory.md#keys-and-isolation).
 
 The Node store is in memory only. There's no `openAt` or persistence option in this binding.
 

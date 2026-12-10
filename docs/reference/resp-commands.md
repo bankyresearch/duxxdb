@@ -1,11 +1,11 @@
 # RESP commands
 
-`duxx-server` speaks the Redis wire protocol (RESP2), so any Redis client can send these commands. This page lists every command the server accepts on the `master` branch. The list comes from the command dispatcher in `crates/duxx-server/src/lib.rs`.
+`duxx-server` speaks the Redis wire protocol (RESP2), so any Redis client can send these commands. This page lists every command the 0.5.0 server accepts. The list comes from the command dispatcher in `crates/duxx-server/src/lib.rs`.
 
 For a guided introduction, see [RESP (Redis protocol)](../surfaces/resp.md). For the concepts behind each command family, see the [agent primitives](../primitives/index.md).
 
 !!! info "Version availability"
-    Commands marked **master only** in the tables below exist on the `master` branch but are **not in any release yet**. The 0.4.3 server replies `ERR unknown command` to them. Every other command is available in 0.4.3. See [Changelog and versioning](../project/changelog.md) for how the release line and `master` relate.
+    Commands marked **New in 0.5.0** aren't in 0.4.x. A 0.4.3 server replies `ERR unknown command` to them. Every other command is also available in 0.4.3. See [Changelog and versioning](../project/changelog.md).
 
 ## Conventions
 
@@ -21,7 +21,7 @@ For a guided introduction, see [RESP (Redis protocol)](../surfaces/resp.md). For
 | Command | Syntax | Reply | Role | In 0.4.3 |
 |---|---|---|---|---|
 | `PING` | `PING [message]` | `PONG`, or the message | read | yes |
-| `HELLO` | `HELLO [protover]` | flat array of server facts | read | yes |
+| `HELLO` | `HELLO [protover [AUTH user token] [SETNAME name]]` | flat array (RESP2) or map (RESP3) of server facts | read | yes |
 | `AUTH` | `AUTH token` or `AUTH user token` | `OK` | none | yes |
 | `COMMAND` | `COMMAND` | array of command names | read | yes |
 | `INFO` | `INFO` | bulk string of `field:value` lines | read | yes |
@@ -30,16 +30,16 @@ For a guided introduction, see [RESP (Redis protocol)](../surfaces/resp.md). For
 | `GET` | `GET key` | bulk string or nil | read | yes |
 | `DEL` | `DEL key` | integer 1 or 0 | write | yes |
 | `REMEMBER` | `REMEMBER key text...` | integer id | write | yes |
-| `REMEMBER.IDEM` | `REMEMBER.IDEM idempotency_key key text...` | integer id | write | master only |
-| `REMEMBER.BATCH` | `REMEMBER.BATCH key text [text ...]` | array of ids | write | master only |
-| `REMEMBER.META` | `REMEMBER.META key json_meta text...` | integer id | write | master only |
+| `REMEMBER.IDEM` | `REMEMBER.IDEM idempotency_key key text...` | integer id | write | no (new in 0.5.0) |
+| `REMEMBER.BATCH` | `REMEMBER.BATCH key text [text ...]` | array of ids | write | no (new in 0.5.0) |
+| `REMEMBER.META` | `REMEMBER.META key json_meta text...` | integer id | write | no (new in 0.5.0) |
 | `RECALL` | `RECALL key query [k]` | array of `[id, score, text]` | read | yes |
-| `RECALL.FILTER` | `RECALL.FILTER key json_filter query [k]` | array of `[id, score, text]` | read | master only |
-| `MEMORY.SCAN` | `MEMORY.SCAN cursor [count]` | `[next_cursor, [[id, key, text], ...]]` | read | master only |
+| `RECALL.FILTER` | `RECALL.FILTER key json_filter query [k]` | array of `[id, score, text]` | read | no (new in 0.5.0) |
+| `MEMORY.SCAN` | `MEMORY.SCAN cursor [count]` | `[next_cursor, [[id, key, text], ...]]` | read | no (new in 0.5.0) |
 | `COMPACT` | `COMPACT` | integer (tombstones reclaimed) | write | yes |
-| `FORGET` | `FORGET id` | integer 1 or 0 | write | master only |
-| `FORGET.KEY` | `FORGET.KEY key` | integer count | write | master only |
-| `FORGET.OLDER` | `FORGET.OLDER seconds` | integer count | write | master only |
+| `FORGET` | `FORGET id` | integer 1 or 0 | write | no (new in 0.5.0) |
+| `FORGET.KEY` | `FORGET.KEY key` | integer count | write | no (new in 0.5.0) |
+| `FORGET.OLDER` | `FORGET.OLDER seconds` | integer count | write | no (new in 0.5.0) |
 | `DOC.INGEST` | `DOC.INGEST uri content_type text...` | `[doc_id, version, chunks]` | write | yes |
 | `DOC.SEARCH` | `DOC.SEARCH query [k]` | array of citations | read | yes |
 | `DOC.LIST` | `DOC.LIST` | array of documents | read | yes |
@@ -65,19 +65,17 @@ For a guided introduction, see [RESP (Redis protocol)](../surfaces/resp.md). For
 
 ### HELLO
 
-Returns a flat array of alternating names and values. On 0.4.3:
+`HELLO` follows the Redis form `HELLO [protover [AUTH user token] [SETNAME name]]`. `HELLO 3` replies with a RESP3 map, `HELLO 2` (or no version) with a flat array of alternating names and values, and any other version with `NOPROTO unsupported protocol version`. `AUTH` inside `HELLO` authenticates the connection; `SETNAME` is accepted and ignored.
 
 ```text
 > HELLO
-["server", "duxxdb", "version", "0.4.3", "proto", 2, "mode", "standalone"]
+["server", "duxxdb", "version", "0.5.0", "proto", 2, "duxx_protocol", 1, "mode", "standalone", "role", "master", "modules", []]
 ```
 
-In 0.4.3 any arguments are ignored and the server always speaks RESP2.
+`duxx_protocol` is the DuxxDB command-schema version shared by RESP, gRPC and MCP; it's `1` in 0.5.0. `role` is the Redis replication role and is always `master`. Other replies stay RESP2 types, which RESP3 clients accept.
 
-On `master` (unreleased) `HELLO` follows the Redis form `HELLO [protover [AUTH user token] [SETNAME name]]`: `HELLO 3` replies with a RESP3 map, `HELLO 2` (or no version) with the flat array, and any other version with `NOPROTO`. `AUTH` inside `HELLO` authenticates the connection. The reply also contains `duxx_protocol`, the DuxxDB command-schema version shared by RESP, gRPC and MCP. Other replies stay RESP2 types, which RESP3 clients accept.
-
-!!! warning "RESP3 clients on 0.4.x"
-    In 0.4.3, `HELLO 3` doesn't switch the connection to RESP3, and the reply is an array rather than a RESP3 map. Clients that require RESP3 fail their handshake. redis-py 8 defaults to RESP3 and fails with `'list' object has no attribute 'get'`; create the client with `protocol=2`. This is fixed on `master`. See [RESP (Redis protocol)](../surfaces/resp.md#client-libraries).
+!!! warning "RESP3 clients on 0.4.x servers"
+    Changed in 0.5.0. A 0.4.x server ignores the arguments to `HELLO` and always replies with a flat array (`server`, `version`, `proto` 2, `mode`), so clients that require RESP3 fail their handshake. redis-py 8 defaults to RESP3 and fails with `'list' object has no attribute 'get'`; against a 0.4.x server, create the client with `protocol=2`. See [RESP (Redis protocol)](../surfaces/resp.md#client-libraries).
 
 ### AUTH
 
@@ -94,7 +92,22 @@ Until a connection authenticates, only `AUTH`, `PING`, `QUIT` and `HELLO` are al
 ### COMMAND, INFO, QUIT
 
 - `COMMAND` returns an array of command names. It doesn't return Redis-style command metadata.
-- `INFO` returns a bulk string of lines. On `master` the fields are `server`, `version`, `memories`, `sessions` and `dim`. The 0.4.x releases add `lean_rows` and `text_tokenizer`.
+- `INFO` returns a bulk string of `field:value` lines, separated by CRLF, under `# Server` and `# Stats` headings:
+
+    | Field | Value |
+    |---|---|
+    | `server` | `duxxdb` |
+    | `version` | Server version, for example `0.5.0` |
+    | `memories` | Live memories in the store |
+    | `sessions` | Live sessions |
+    | `dim` | Embedding dimension |
+    | `lean_rows` | `1` when `DUXX_LEAN_ROWS` is on for a persistent store, else `0` |
+    | `text_tokenizer` | `default`, or `duxx_words` with `DUXX_TEXT_TOKENIZER=words` |
+    | `vector_index` | `hnsw` or `compact` (`DUXX_VECTOR_INDEX`) |
+    | `vector_index_bytes` | Bytes held by the compact vector index and its id map; `unknown` for `hnsw` |
+    | `row_map_bytes` | Bytes held by the in-memory row map with lean rows on; `unknown` otherwise |
+
+    `lean_rows` and `text_tokenizer` were added in 0.4.1 and 0.4.3; `vector_index`, `vector_index_bytes` and `row_map_bytes` are new in 0.5.0.
 - `QUIT` replies `OK` and closes the connection.
 
 ## Sessions
@@ -120,8 +133,8 @@ OK
 
 Long-term memory with hybrid recall. See [Memory](../primitives/memory.md) and [Hybrid recall and ranking](../concepts/hybrid-recall.md).
 
-!!! warning "In 0.4.x the key doesn't partition recall"
-    `REMEMBER` stores the key with each memory, and `FORGET.KEY` uses it. In 0.4.3, though, `RECALL` searches **all** memories whatever key you pass. If you need isolation between users or tenants on a release build, run separate servers or stores. On `master` (unreleased, PR #62), `RECALL` and `RECALL.FILTER` return only memories stored under the given key.
+!!! warning "Changed in 0.5.0: recall is scoped to the key"
+    `RECALL` and `RECALL.FILTER` return only memories stored under the given key. In 0.4.x and earlier, `RECALL` searched **all** memories whatever key you passed. The key isn't an access boundary: any client with the `read` role can recall any key. If users or tenants must not see each other's data, run separate servers or stores.
 
 ### REMEMBER
 
@@ -140,15 +153,15 @@ Errors: `ERR embed: ...` if the embedder fails, `ERR embedder dim X != server di
 
 ### REMEMBER.IDEM
 
-*master only.* `REMEMBER.IDEM idempotency_key key text...` behaves like `REMEMBER`. A retry with the same `idempotency_key` within the idempotency window (24 hours by default) returns the original id instead of storing a duplicate. Use it when a client may retry after a timeout.
+*New in 0.5.0.* `REMEMBER.IDEM idempotency_key key text...` behaves like `REMEMBER`. A retry with the same `idempotency_key` within the idempotency window (24 hours by default) returns the original id instead of storing a duplicate. Use it when a client may retry after a timeout.
 
 ### REMEMBER.BATCH
 
-*master only.* `REMEMBER.BATCH key text [text ...]` stores many memories under one key in one call, building the index in parallel. Each argument is one memory. The reply is an array of the new ids, in order.
+*New in 0.5.0.* `REMEMBER.BATCH key text [text ...]` stores many memories under one key in one call, building the index in parallel. Each argument is one memory. The reply is an array of the new ids, in order.
 
 ### REMEMBER.META
 
-*master only.* `REMEMBER.META key json_meta text...` stores a memory with metadata. `json_meta` is a JSON object with any of:
+*New in 0.5.0.* `REMEMBER.META key json_meta text...` stores a memory with metadata. `json_meta` is a JSON object with any of:
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -181,7 +194,7 @@ Scores are RRF scores, not similarities. With RRF's constant of 60, a document r
 
 ### RECALL.FILTER
 
-*master only.* `RECALL.FILTER key json_filter query [k]` runs recall with a structured filter applied before ranking. `json_filter` is a JSON object with any of:
+*New in 0.5.0.* `RECALL.FILTER key json_filter query [k]` runs recall with a structured filter applied before ranking. `json_filter` is a JSON object with any of:
 
 | Field | Type | Keeps memories that... |
 |---|---|---|
@@ -197,7 +210,7 @@ The reply has the same shape as `RECALL`.
 
 ### MEMORY.SCAN
 
-*master only.* `MEMORY.SCAN cursor [count]` pages through every memory in id order. Start with cursor `0`. `count` defaults to 10. The reply is `[next_cursor, page]`, where `page` is an array of `[id, key, text]`. `next_cursor` is an empty string when the scan is complete.
+*New in 0.5.0.* `MEMORY.SCAN cursor [count]` pages through every memory in id order. Start with cursor `0`. `count` defaults to 10. The reply is `[next_cursor, page]`, where `page` is an array of `[id, key, text]`. `next_cursor` is an empty string when the scan is complete.
 
 ### COMPACT
 
@@ -205,7 +218,7 @@ The reply has the same shape as `RECALL`.
 
 ### FORGET, FORGET.KEY, FORGET.OLDER
 
-*master only.*
+*New in 0.5.0.*
 
 | Command | Removes | Reply |
 |---|---|---|

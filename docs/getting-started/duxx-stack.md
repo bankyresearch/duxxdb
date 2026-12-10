@@ -22,9 +22,9 @@ The Duxx-AI side is documented in [Using DuxxDB](https://duxx-ai.readthedocs.io/
 ## Compatibility notes
 
 !!! warning "Check these before you connect the two"
-    - **Embedded version pin.** Duxx-AI's `[duxxdb]` extra pins `duxxdb>=0.1.1,<0.2.0`, so `DuxxBackend` runs on duxxdb 0.1.2, not 0.4.3. The server-based integrations aren't affected: they only need `redis`, and they work against a 0.4.3 server.
-    - **RESP2.** Duxx-AI connects with `redis.from_url`. With redis-py 8, add `/0?protocol=2` to the URL, for example `redis://:TOKEN@localhost:6379/0?protocol=2`. Without it, connecting fails with `'list' object has no attribute 'get'`.
-    - **No isolation by agent.** `DuxxServerBackend` sends the `agent_id` as the memory key, and in the 0.4.x releases DuxxDB's recall doesn't filter by key, so agents sharing one server can recall each other's memories. `master` scopes recall to the key (unreleased). See [Memory](../primitives/memory.md).
+    - **Embedded version pin.** Duxx-AI's `[duxxdb]` extra pins `duxxdb>=0.1.1,<0.2.0`, so `DuxxBackend` runs on duxxdb 0.1.2, not 0.5.0. The server-based integrations aren't affected: they only need `redis` (they were checked against a 0.4.3 server).
+    - **RESP2 on 0.4.x servers.** Duxx-AI connects with `redis.from_url`. Against a 0.4.x server with redis-py 8, add `/0?protocol=2` to the URL, for example `redis://:TOKEN@localhost:6379/0?protocol=2`. Without it, connecting fails with `'list' object has no attribute 'get'`. A 0.5.0 server answers `HELLO 3`, so the suffix isn't needed there, but it does no harm.
+    - **Isolation by agent.** `DuxxServerBackend` sends the `agent_id` as the memory key. Since 0.5.0 recall is scoped to the key, so each agent recalls only its own memories. On a 0.4.x server recall doesn't filter by key, and agents sharing one server can recall each other's memories. See [Memory](../primitives/memory.md).
 
 ## A minimal setup
 

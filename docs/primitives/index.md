@@ -7,7 +7,7 @@ ledger, change notifications and document search. Each primitive lives
 in its own Rust crate and is exposed through one or more surfaces.
 
 Not every primitive is available on every surface. The table below shows
-where each one is reachable on the current `master` branch.
+where each one is reachable in release 0.5.0.
 
 | Primitive | Crate | Rust | Python `duxxdb` | Node | RESP | gRPC | MCP |
 |---|---|---|---|---|---|---|---|
@@ -23,16 +23,14 @@ where each one is reachable on the current `master` branch.
 | [Pub/sub](pubsub.md) | `duxx-reactive` + `duxx-server` | yes | no (use any Redis client) | no | `SUBSCRIBE`, `PSUBSCRIBE` | `Subscribe` (stream) | no |
 | [Documents](documents.md) | `duxx-docs` | yes | no | no | `DOC.INGEST`, `DOC.SEARCH`, `DOC.LIST`, `DOC.DELETE` | no | no |
 
-!!! info "Release status"
-    Release 0.4.3 (PyPI and the release binaries) is built from the
-    `release/0.4.x` branch. Several memory features in the table exist
-    only on `master` so far: the RESP commands `REMEMBER.IDEM`,
-    `REMEMBER.BATCH`, `REMEMBER.META`, `RECALL.FILTER`, `MEMORY.SCAN`,
-    `FORGET`, `FORGET.KEY` and `FORGET.OLDER`; the gRPC methods
-    `RememberBatch`, `Scan` and `Erase`; and the MCP tool
-    `forget_by_key`. The [Memory](memory.md) page marks each one.
-    In 0.4.3 the RESP memory commands are `REMEMBER`, `RECALL` and
-    `COMPACT`.
+!!! info "New in 0.5.0"
+    Several memory features in the table are new in 0.5.0: the RESP
+    commands `REMEMBER.IDEM`, `REMEMBER.BATCH`, `REMEMBER.META`,
+    `RECALL.FILTER`, `MEMORY.SCAN`, `FORGET`, `FORGET.KEY` and
+    `FORGET.OLDER`; the gRPC methods `RememberBatch`, `Scan` and `Erase`;
+    and the MCP tool `forget_by_key`. In 0.4.3 the RESP memory commands
+    are `REMEMBER`, `RECALL` and `COMPACT`. The [Memory](memory.md) page
+    marks each one.
 
 How to read the table:
 
@@ -42,8 +40,9 @@ How to read the table:
   `PromptRegistry`, and so on) run the engine embedded in your Python
   process. `duxxdb.server.ServerClient` is a thin wrapper over `redis-py`
   that talks to a running `duxx-server` over RESP. With redis-py 8 or
-  later, connect with `protocol=2` (for example
-  `ServerClient(url="redis://localhost:6379?protocol=2")`). See
+  later and a 0.4.x server, connect with `protocol=2` (for example
+  `ServerClient(url="redis://localhost:6379?protocol=2")`); a 0.5.0
+  server doesn't need it. See
   [Python](../surfaces/python.md).
 - **Node** bindings cover memory, the tool cache and sessions only. See
   [Node](../surfaces/node.md).

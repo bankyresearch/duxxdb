@@ -36,4 +36,4 @@ With a remote embedder, every `REMEMBER`, `RECALL` and semantic search makes one
 Vectors from different models, or of different sizes, aren't comparable. A persistent store keeps the vectors it was built with, so:
 
 - Reopen a store only with an embedder of the same dimension and, for meaningful results, the same model.
-- To switch models, export the texts (for example with [`duxx-export`](../reference/cli-tools.md) or `MEMORY.SCAN` on `master`) and re-insert them into a new store started with the new embedder.
+- To switch models, export the texts (for example with [`duxx-export`](../reference/cli-tools.md) or `MEMORY.SCAN`) and re-insert them into a new store started with the new embedder.
