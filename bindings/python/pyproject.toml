@@ -55,10 +55,10 @@ test = ["pytest>=7.0", "redis>=5.0,<7.0"]
 
 [project.urls]
 Homepage = "https://github.com/bankyresearch/duxxdb"
-Documentation = "https://github.com/bankyresearch/duxxdb/tree/master/docs"
+Documentation = "https://duxxdb.readthedocs.io/"
 Repository = "https://github.com/bankyresearch/duxxdb"
 Issues = "https://github.com/bankyresearch/duxxdb/issues"
-Changelog = "https://github.com/bankyresearch/duxxdb/blob/master/docs/ROADMAP.md"
+Changelog = "https://duxxdb.readthedocs.io/en/latest/project/changelog/"
 
 [tool.maturin]
 # Build the extension-module variant of pyo3 (no libpython linkage).
