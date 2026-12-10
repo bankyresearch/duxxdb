@@ -1,3 +1,5 @@
+> **These docs have moved.** The maintained documentation is at [duxxdb.readthedocs.io](https://duxxdb.readthedocs.io/en/latest/concepts/architecture/). This file is kept for reference and may be out of date.
+
 # DuxxDB — Architecture
 
 **Version:** 0.4.0

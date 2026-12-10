@@ -13,9 +13,9 @@ from one Rust codebase. Speaks RESP2/3, gRPC, and MCP out of the box.
 [![Made with Rust](https://img.shields.io/badge/Rust-1.75%2B-orange?logo=rust&logoColor=white)](https://www.rust-lang.org/)
 [![Tests](https://img.shields.io/badge/tests-workspace%20passing-success)](https://github.com/bankyresearch/duxxdb/actions/workflows/ci.yml)
 [![Status](https://img.shields.io/badge/status-Self--hosted%20beta-blue)](docs/PROJECT_OVERVIEW.md)
-[![Docs](https://img.shields.io/badge/docs-7%20guides-blue)](docs/)
+[![Docs](https://img.shields.io/badge/docs-readthedocs-blue)](https://duxxdb.readthedocs.io/)
 
-[**Install**](#install) · [**Quickstart**](#quickstart) · [**Why**](#why-duxxdb) · [**Features**](#features) · [**Integrate**](docs/INTEGRATION_GUIDE.md) · [**FAQ**](docs/FAQ.md) · [**Architecture**](#architecture) · [**Benchmarks**](#benchmarks) · [**Roadmap**](docs/ROADMAP.md) · [**Contribute**](CONTRIBUTING.md)
+[**Docs**](https://duxxdb.readthedocs.io/) · [**Install**](#install) · [**Quickstart**](#quickstart) · [**Why**](#why-duxxdb) · [**Features**](#features) · [**Integrate**](docs/INTEGRATION_GUIDE.md) · [**FAQ**](docs/FAQ.md) · [**Architecture**](#architecture) · [**Benchmarks**](#benchmarks) · [**Roadmap**](docs/ROADMAP.md) · [**Contribute**](CONTRIBUTING.md)
 
 </div>
 
@@ -335,6 +335,8 @@ patterns: [docs/PROJECT_OVERVIEW.md § 8](docs/PROJECT_OVERVIEW.md#8-competitive
 ---
 
 ## Documentation
+
+The full documentation (installation, quickstart, every primitive and surface, command and API references, and operations) is at **[duxxdb.readthedocs.io](https://duxxdb.readthedocs.io/)**. Its source is in `docs/` and builds with MkDocs (`mkdocs.yml`). The files below predate it and are kept for reference.
 
 | Doc | Use it when |
 |---|---|

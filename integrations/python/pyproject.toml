@@ -19,7 +19,9 @@ llama-index = ["llama-index-core>=0.11"]
 dev = ["pytest>=8", "ruff>=0.6", "mypy>=1.11"]
 
 [project.urls]
-Homepage = "https://github.com/duxxdb/duxxdb"
+Homepage = "https://github.com/bankyresearch/duxxdb"
+Documentation = "https://duxxdb.readthedocs.io/en/latest/surfaces/integrations/"
+Repository = "https://github.com/bankyresearch/duxxdb"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/duxxdb_integrations"]

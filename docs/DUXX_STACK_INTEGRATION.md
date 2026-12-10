@@ -1,3 +1,5 @@
+> **These docs have moved.** The maintained documentation is at [duxxdb.readthedocs.io](https://duxxdb.readthedocs.io/en/latest/getting-started/duxx-stack/). This file is kept for reference and may be out of date.
+
 # Duxx Stack Integration — `duxx-ai` + DuxxDB
 
 How the two repos plug together. Living design doc — edit as the

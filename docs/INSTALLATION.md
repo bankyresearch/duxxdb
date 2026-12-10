@@ -1,3 +1,5 @@
+> **These docs have moved.** The maintained documentation is at [duxxdb.readthedocs.io](https://duxxdb.readthedocs.io/en/latest/getting-started/installation/). This file is kept for reference and may be out of date.
+
 # DuxxDB — Installation
 
 This is the operator's reference for installing DuxxDB. The format
