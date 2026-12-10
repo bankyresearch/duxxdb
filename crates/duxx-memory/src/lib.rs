@@ -8,16 +8,19 @@
 //! - [`SessionStore`] — hot KV with sliding TTL for per-conversation
 //!   working state.
 
+mod rows;
 pub mod session;
 pub mod tool_cache;
 
 use duxx_core::Result;
-use duxx_index::{TextIndex, VectorIndex};
+use duxx_index::{TextIndex, VectorIndex, VectorKind};
 use duxx_query::{hybrid_recall_scoped, rrf_fuse, RecallHit, DEFAULT_RRF_K};
 use duxx_reactive::{ChangeBus, ChangeEvent, ChangeKind};
 use duxx_storage::Storage;
 use parking_lot::RwLock;
-use std::collections::{BTreeMap, HashMap};
+use rows::RowMap;
+use std::borrow::Cow;
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::sync::broadcast;
@@ -41,6 +44,11 @@ pub const DEFAULT_AUTO_COMPACT_RATIO: f32 = 0.20;
 /// eviction would otherwise blow past the ratio and thrash. Explicit
 /// [`MemoryStore::compact`] is unaffected by this floor.
 const AUTO_COMPACT_MIN_LIVE: usize = 64;
+
+/// Inserts between tantivy commits while `open_at` reloads the text index
+/// (the normal [`duxx_index::text::DEFAULT_COMMIT_EVERY`] would commit, and
+/// write a segment, every hundred rows of a multi-million-row reload).
+const BULK_TEXT_COMMIT_EVERY: usize = 50_000;
 
 /// Default time-to-live for idempotency keys (see
 /// [`MemoryStore::remember_idempotent`]). A retry within this window returns
@@ -199,9 +207,9 @@ pub struct MemoryStore {
 #[derive(Debug)]
 struct Inner {
     dim: usize,
-    /// Rows keyed by id. A `BTreeMap` (not `HashMap`) so `scan` can do an
-    /// efficient ordered keyset range and pagination is stable.
-    by_id: RwLock<BTreeMap<u64, Memory>>,
+    /// Rows keyed by id, iterated in id order so `scan` can do an ordered
+    /// keyset range and pagination is stable. See [`rows::RowMap`].
+    by_id: RwLock<RowMap>,
     vector_index: RwLock<VectorIndex>,
     text_index: RwLock<TextIndex>,
     next_id: RwLock<u64>,
@@ -235,6 +243,70 @@ struct Inner {
     /// Whether `recall` reinforces returned rows (bumps usage → utility).
     /// Default `true`. Disable for a strictly read-only recall path.
     reinforce_on_recall: RwLock<bool>,
+    /// Lean rows: `by_id` keeps each row's metadata but not its text or
+    /// embedding, which stay in `storage` and are read back only for the
+    /// rows a caller receives. Only ever `true` together with `storage`.
+    /// See [`lean_rows_from_env`].
+    lean: bool,
+}
+
+/// Whether the `DUXX_LEAN_ROWS` environment variable asks for lean rows
+/// (`1`, `true`, `on` or `yes`). Off when unset.
+///
+/// With lean rows a persistent store keeps only each row's metadata in
+/// memory (id, key, importance, timestamps, kind, tags, provenance, usage);
+/// the text and the embedding are read from the row store for the few rows
+/// a recall returns. The vector and text indices are unchanged, so ranking
+/// is identical. For a store of web pages this cuts the row map from
+/// several kilobytes per row to about fifty bytes, at the cost of one
+/// row-store read per returned hit.
+pub fn lean_rows_from_env() -> bool {
+    std::env::var("DUXX_LEAN_ROWS")
+        .map(|v| {
+            matches!(
+                v.trim().to_ascii_lowercase().as_str(),
+                "1" | "true" | "on" | "yes"
+            )
+        })
+        .unwrap_or(false)
+}
+
+/// Decode one persisted row and check its dimension.
+fn decode_stored(id: u64, bytes: &[u8], dim: usize) -> Result<StoredMemory> {
+    let stored: StoredMemory = bincode::deserialize(bytes)
+        .map_err(|e| duxx_core::Error::Storage(format!("decode memory id={id}: {e}")))?;
+    if stored.embedding.len() != dim {
+        return Err(duxx_core::Error::Storage(format!(
+            "memory id={id} has dim {} but store expects {dim}",
+            stored.embedding.len()
+        )));
+    }
+    Ok(stored)
+}
+
+impl Memory {
+    fn from_stored(id: u64, stored: StoredMemory) -> Self {
+        Memory {
+            id,
+            key: stored.key,
+            text: stored.text,
+            embedding: stored.embedding,
+            importance: stored.importance,
+            created_at_unix_ns: stored.created_at_unix_ns,
+            kind: stored.kind,
+            tags: stored.tags,
+            provenance: stored.provenance,
+            access_count: stored.access_count,
+            last_recalled_unix_ns: stored.last_recalled_unix_ns,
+        }
+    }
+
+    /// The same row without its text and embedding (lean-rows mode).
+    fn into_lean(mut self) -> Self {
+        self.text = String::new();
+        self.embedding = Vec::new();
+        self
+    }
 }
 
 impl Drop for Inner {
@@ -313,7 +385,7 @@ impl MemoryStore {
         Self {
             inner: Arc::new(Inner {
                 dim,
-                by_id: RwLock::new(BTreeMap::new()),
+                by_id: RwLock::new(RowMap::new(false, 0)),
                 vector_index: RwLock::new(VectorIndex::with_capacity(dim, capacity)),
                 text_index: RwLock::new(TextIndex::new()),
                 next_id: RwLock::new(1),
@@ -328,7 +400,106 @@ impl MemoryStore {
                 idempotency_ttl: RwLock::new(DEFAULT_IDEMPOTENCY_TTL),
                 retention: RwLock::new(None),
                 reinforce_on_recall: RwLock::new(true),
+                lean: false,
             }),
+        }
+    }
+
+    /// The `Inner` of a store opened over durable storage.
+    fn persistent_inner(
+        dim: usize,
+        by_id: RowMap,
+        vector_index: VectorIndex,
+        text_index: TextIndex,
+        next_id: u64,
+        storage: Arc<dyn Storage>,
+        lean: bool,
+    ) -> Inner {
+        Inner {
+            dim,
+            by_id: RwLock::new(by_id),
+            vector_index: RwLock::new(vector_index),
+            text_index: RwLock::new(text_index),
+            next_id: RwLock::new(next_id),
+            bus: ChangeBus::default(),
+            storage: Some(storage),
+            max_rows: RwLock::new(None),
+            evict_half_life: RwLock::new(Duration::from_secs(24 * 60 * 60)),
+            evictions_total: std::sync::atomic::AtomicU64::new(0),
+            compactions_total: std::sync::atomic::AtomicU64::new(0),
+            auto_compact_ratio: RwLock::new(Some(DEFAULT_AUTO_COMPACT_RATIO)),
+            idempotency: RwLock::new(HashMap::new()),
+            idempotency_ttl: RwLock::new(DEFAULT_IDEMPOTENCY_TTL),
+            retention: RwLock::new(None),
+            reinforce_on_recall: RwLock::new(true),
+            lean,
+        }
+    }
+
+    /// Whether rows are kept lean in memory (see [`lean_rows_from_env`]).
+    pub fn is_lean(&self) -> bool {
+        self.inner.lean
+    }
+
+    /// The vector graph in use: `hnsw` or `compact` (`DUXX_VECTOR_INDEX`).
+    pub fn vector_index_kind(&self) -> &'static str {
+        self.inner.vector_index.read().kind().name()
+    }
+
+    /// Bytes held by the vector index (compact kind only) and by the lean
+    /// row map (lean rows only); `None` where the size is not known.
+    pub fn index_memory_bytes(&self) -> (Option<usize>, Option<usize>) {
+        (
+            self.inner.vector_index.read().memory_bytes(),
+            self.inner.by_id.read().lean_bytes(),
+        )
+    }
+
+    /// Name of the tokenizer the text index was built with: `default`, or
+    /// `duxx_words` when `DUXX_TEXT_TOKENIZER=words` (see
+    /// [`duxx_index::text::TextTokenizer`]).
+    pub fn text_tokenizer(&self) -> &'static str {
+        self.inner.text_index.read().tokenizer().name()
+    }
+
+    /// Read a row's stored copy back from the row store.
+    fn read_stored(&self, id: u64) -> Option<StoredMemory> {
+        let s = self.inner.storage.as_ref()?;
+        match s.get(id) {
+            Ok(Some(bytes)) => match bincode::deserialize::<StoredMemory>(&bytes) {
+                Ok(stored) => Some(stored),
+                Err(e) => {
+                    tracing::warn!(id, error = %e, "lean rows: stored row did not decode");
+                    None
+                }
+            },
+            Ok(None) => {
+                tracing::warn!(id, "lean rows: row missing from storage");
+                None
+            }
+            Err(e) => {
+                tracing::warn!(id, error = %e, "lean rows: storage read failed");
+                None
+            }
+        }
+    }
+
+    /// The full row for a lean in-memory row: text and embedding read back
+    /// from the row store, metadata (including usage counters, which are
+    /// kept only in memory) from the in-memory row. A row whose stored copy
+    /// cannot be read comes back as it is in memory (with empty text), and
+    /// the failure is logged.
+    fn hydrate(&self, m: Memory) -> Memory {
+        if !self.inner.lean {
+            return m;
+        }
+        match self.read_stored(m.id) {
+            Some(stored) => Memory {
+                text: stored.text,
+                embedding: stored.embedding,
+                ..m
+            },
+            None => m,
         }
     }
 
@@ -344,76 +515,45 @@ impl MemoryStore {
     /// For persisted indices that skip the rebuild on graceful-shutdown
     /// reopens, use [`MemoryStore::open_at`] instead.
     pub fn with_storage(dim: usize, capacity: usize, storage: Arc<dyn Storage>) -> Result<Self> {
-        let store = Self::with_capacity(dim, capacity);
-        let rows = storage.iter()?;
+        Self::with_storage_opts(dim, capacity, storage, lean_rows_from_env())
+    }
+
+    /// [`MemoryStore::with_storage`] with lean rows chosen explicitly
+    /// instead of from `DUXX_LEAN_ROWS`.
+    ///
+    /// Rows are streamed from storage one at a time, so opening never holds
+    /// a second copy of every row in memory.
+    pub fn with_storage_opts(
+        dim: usize,
+        capacity: usize,
+        storage: Arc<dyn Storage>,
+        lean: bool,
+    ) -> Result<Self> {
+        let mut vector_index =
+            VectorIndex::with_capacity_kind(dim, capacity, VectorKind::from_env());
+        let mut text_index = TextIndex::new();
+        let mut by_id = RowMap::new(lean, storage.len().unwrap_or(0));
         let mut max_id = 0u64;
-        let n = rows.len();
-        for (id, bytes) in rows {
-            let stored: StoredMemory = bincode::deserialize(&bytes)
-                .map_err(|e| duxx_core::Error::Storage(format!("decode memory id={id}: {e}")))?;
-            if stored.embedding.len() != dim {
-                return Err(duxx_core::Error::Storage(format!(
-                    "memory id={id} has dim {} but store expects {dim}",
-                    stored.embedding.len()
-                )));
-            }
-            store
-                .inner
-                .vector_index
-                .write()
-                .insert(id, stored.embedding.clone())?;
-            store
-                .inner
-                .text_index
-                .write()
-                .insert(id, stored.text.clone())?;
-            let mem = Memory {
-                id,
-                key: stored.key,
-                text: stored.text,
-                embedding: stored.embedding,
-                importance: stored.importance,
-                created_at_unix_ns: stored.created_at_unix_ns,
-                kind: stored.kind,
-                tags: stored.tags,
-                provenance: stored.provenance,
-                access_count: stored.access_count,
-                last_recalled_unix_ns: stored.last_recalled_unix_ns,
-            };
-            store.inner.by_id.write().insert(id, mem);
-            if id > max_id {
-                max_id = id;
-            }
-        }
-        *store.inner.next_id.write() = max_id + 1;
-        // Now wire the storage into Inner so future writes flow through.
-        // We have to re-build Inner because Inner owns storage and we
-        // already started constructing without it.
-        let inner = Arc::new(Inner {
+        storage.for_each(&mut |id, bytes| {
+            let stored = decode_stored(id, bytes, dim)?;
+            vector_index.insert(id, stored.embedding.clone())?;
+            text_index.insert(id, stored.text.clone())?;
+            let mem = Memory::from_stored(id, stored);
+            by_id.insert(if lean { mem.into_lean() } else { mem });
+            max_id = max_id.max(id);
+            Ok(())
+        })?;
+        let n = by_id.len();
+        let inner = Arc::new(Self::persistent_inner(
             dim,
-            by_id: RwLock::new(std::mem::take(&mut *store.inner.by_id.write())),
-            vector_index: RwLock::new(std::mem::replace(
-                &mut *store.inner.vector_index.write(),
-                VectorIndex::new(dim),
-            )),
-            text_index: RwLock::new(std::mem::replace(
-                &mut *store.inner.text_index.write(),
-                TextIndex::new(),
-            )),
-            next_id: RwLock::new(*store.inner.next_id.read()),
-            bus: ChangeBus::default(),
-            storage: Some(storage),
-            max_rows: RwLock::new(None),
-            evict_half_life: RwLock::new(Duration::from_secs(24 * 60 * 60)),
-            evictions_total: std::sync::atomic::AtomicU64::new(0),
-            compactions_total: std::sync::atomic::AtomicU64::new(0),
-            auto_compact_ratio: RwLock::new(Some(DEFAULT_AUTO_COMPACT_RATIO)),
-            idempotency: RwLock::new(HashMap::new()),
-            idempotency_ttl: RwLock::new(DEFAULT_IDEMPOTENCY_TTL),
-            retention: RwLock::new(None),
-            reinforce_on_recall: RwLock::new(true),
-        });
-        tracing::info!(memories = n, "loaded memories from storage");
+            by_id,
+            vector_index,
+            text_index,
+            max_id + 1,
+            storage,
+            lean,
+        ));
+        tracing::info!(memories = n, lean, "loaded memories from storage");
         Ok(MemoryStore { inner })
     }
 
@@ -509,7 +649,7 @@ impl MemoryStore {
     /// results. Reclaiming the index memory itself requires HNSW
     /// tombstones + tantivy deletes, which is Phase 6.3 work.
     pub fn forget(&self, id: u64) -> bool {
-        let removed = self.inner.by_id.write().remove(&id).is_some();
+        let removed = self.inner.by_id.write().remove(id);
         if removed {
             if let Some(s) = &self.inner.storage {
                 let _ = s.delete(id);
@@ -536,7 +676,7 @@ impl MemoryStore {
         let ids: Vec<u64> = {
             let by_id = self.inner.by_id.read();
             by_id
-                .values()
+                .iter()
                 .filter(|m| m.key == key)
                 .map(|m| m.id)
                 .collect()
@@ -552,7 +692,7 @@ impl MemoryStore {
         let ids: Vec<u64> = {
             let by_id = self.inner.by_id.read();
             by_id
-                .values()
+                .iter()
                 .take_while(|m| m.created_at_unix_ns < cutoff)
                 .map(|m| m.id)
                 .collect()
@@ -598,10 +738,7 @@ impl MemoryStore {
         // We drop the read lock before forget() takes the write lock.
         let mut scored: Vec<(u64, f32)> = {
             let by_id = self.inner.by_id.read();
-            by_id
-                .values()
-                .map(|m| (m.id, m.utility(half_life)))
-                .collect()
+            by_id.iter().map(|m| (m.id, m.utility(half_life))).collect()
         };
         scored.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal));
 
@@ -641,9 +778,24 @@ impl MemoryStore {
             let by_id = self.inner.by_id.read();
             survivors_vec.reserve(by_id.len());
             survivors_text.reserve(by_id.len());
-            for m in by_id.values() {
-                survivors_vec.push((m.id, m.embedding.clone()));
-                survivors_text.push((m.id, m.text.clone()));
+            match (&self.inner.storage, self.inner.lean) {
+                // Lean rows: the text and embedding live only in storage.
+                (Some(s), true) => {
+                    s.for_each(&mut |id, bytes| {
+                        if by_id.contains(id) {
+                            let stored = decode_stored(id, bytes, self.inner.dim)?;
+                            survivors_vec.push((id, stored.embedding));
+                            survivors_text.push((id, stored.text));
+                        }
+                        Ok(())
+                    })?;
+                }
+                _ => {
+                    for m in by_id.iter() {
+                        survivors_vec.push((m.id, m.embedding.clone()));
+                        survivors_text.push((m.id, m.text.clone()));
+                    }
+                }
             }
         }
         let live = survivors_vec.len();
@@ -699,8 +851,11 @@ impl MemoryStore {
     /// Snapshot every memory as a Vec. Order is by id ascending.
     /// Used by the cold-tier exporter; the cost is O(n) clones.
     pub fn all_memories(&self) -> Vec<Memory> {
-        let by_id = self.inner.by_id.read();
-        by_id.values().cloned().collect()
+        let out: Vec<Memory> = self.inner.by_id.read().all();
+        if self.inner.lean {
+            return out.into_iter().map(|m| self.hydrate(m)).collect();
+        }
+        out
     }
 
     /// Stable keyset scan over all memories, ordered by ascending id.
@@ -709,28 +864,32 @@ impl MemoryStore {
     /// resume from (`None` once the scan is exhausted). Because ids are
     /// monotonic, this is **stable under concurrent inserts**: a new row gets a
     /// higher id and appears at the tail, so paging never skips or repeats a
-    /// row already returned. Backed by a `BTreeMap` range, so each page is
-    /// `O(log n + limit)`, not `O(n)`.
+    /// row already returned. Backed by an ordered range, so each page is
+    /// `O(log n + limit)` for full rows (lean rows index by id directly).
     ///
     /// Start a scan with `after = 0`. `limit` is clamped to at least 1.
     pub fn scan(&self, after: u64, limit: usize) -> (Vec<Memory>, Option<u64>) {
-        use std::ops::Bound::{Excluded, Unbounded};
         let limit = limit.max(1);
-        let by_id = self.inner.by_id.read();
-        let out: Vec<Memory> = by_id
-            .range((Excluded(after), Unbounded))
-            .take(limit)
-            .map(|(_, m)| m.clone())
-            .collect();
-        // More rows remain iff this page filled `limit` and at least one id
-        // lies beyond the last one returned.
-        let next = match out.last() {
-            Some(last) if out.len() == limit => by_id
-                .range((Excluded(last.id), Unbounded))
-                .next()
-                .map(|_| last.id),
-            _ => None,
+        let (out, next) = {
+            let by_id = self.inner.by_id.read();
+            let out: Vec<Memory> = by_id
+                .iter_after(after)
+                .take(limit)
+                .map(Cow::into_owned)
+                .collect();
+            // More rows remain iff this page filled `limit` and at least one id
+            // lies beyond the last one returned.
+            let next = match out.last() {
+                Some(last) if out.len() == limit => {
+                    by_id.iter_after(last.id).next().map(|_| last.id)
+                }
+                _ => None,
+            };
+            (out, next)
         };
+        if self.inner.lean {
+            return (out.into_iter().map(|m| self.hydrate(m)).collect(), next);
+        }
         (out, next)
     }
 
@@ -790,7 +949,12 @@ impl MemoryStore {
                 .map_err(|e| duxx_core::Error::Storage(format!("encode memory id={id}: {e}")))?;
             s.put(id, &bytes)?;
         }
-        self.inner.by_id.write().insert(id, mem);
+        let mem = if self.inner.lean {
+            mem.into_lean()
+        } else {
+            mem
+        };
+        self.inner.by_id.write().insert(mem);
         // Publish a change event. Lossy by design — slow subscribers
         // may miss events. Channel = "memory.<key>", so `PSUBSCRIBE
         // memory.*` filters by user/agent key.
@@ -876,7 +1040,8 @@ impl MemoryStore {
         {
             let mut by_id = self.inner.by_id.write();
             for m in &mems {
-                by_id.insert(m.id, m.clone());
+                let m = m.clone();
+                by_id.insert(if self.inner.lean { m.into_lean() } else { m });
             }
         }
         for m in &mems {
@@ -950,8 +1115,19 @@ impl MemoryStore {
     /// store when they disagree.
     #[cfg(feature = "redb-store")]
     pub fn open_at(dim: usize, capacity: usize, dir: impl AsRef<std::path::Path>) -> Result<Self> {
-        use duxx_index::{TextIndex, VectorIndex};
+        Self::open_at_opts(dim, capacity, dir, lean_rows_from_env())
+    }
 
+    /// [`MemoryStore::open_at`] with lean rows chosen explicitly instead of
+    /// from `DUXX_LEAN_ROWS`. Rows are streamed from the row store one at a
+    /// time, so opening never holds a second copy of every row in memory.
+    #[cfg(feature = "redb-store")]
+    pub fn open_at_opts(
+        dim: usize,
+        capacity: usize,
+        dir: impl AsRef<std::path::Path>,
+        lean: bool,
+    ) -> Result<Self> {
         let dir = dir.as_ref();
         std::fs::create_dir_all(dir)
             .map_err(|e| duxx_core::Error::Storage(format!("create memory dir {dir:?}: {e}")))?;
@@ -960,81 +1136,73 @@ impl MemoryStore {
         let storage: Arc<dyn Storage> =
             Arc::new(duxx_storage::RedbStorage::open(dir.join("store.redb"))?);
         let text_index = TextIndex::open(dir.join("tantivy"))?;
-        let vector_index = VectorIndex::open(dim, capacity, dir.join("hnsw"))?;
+        let vector_index =
+            VectorIndex::open_kind(dim, capacity, dir.join("hnsw"), VectorKind::from_env())?;
 
-        // 2. Decide: do the indices already match the row store?
-        //    If yes, we can skip the rebuild. If not (fresh dir, missing
-        //    dump, or stale after a crash), full rebuild is the safe choice.
+        // 2. Bring each index in line with the row store, never by adding
+        //    rows it already holds (that duplicated every row on each
+        //    restart after a hard kill).
+        //    - Vectors: keep the loaded graph and insert only the rows it is
+        //      missing (rows written after the last dump, or every row when
+        //      there is no dump). Nodes whose row is gone are harmless:
+        //      recall drops ids that are not in `by_id`.
+        //    - Text: tantivy cannot be checked row by row cheaply, so when
+        //      its document count differs from the row count it is cleared
+        //      and reloaded, committing in large batches.
         let row_count = storage.len()?;
-        let indices_intact =
-            row_count > 0 && vector_index.len() == row_count && text_index.len() == row_count;
-
-        // 3. Walk the row store. Always rebuild `by_id` (it's not persisted
-        //    independently). Only re-insert into the indices if they're
-        //    NOT intact.
-        let mut by_id: BTreeMap<u64, Memory> = BTreeMap::new();
-        let mut max_id = 0u64;
-        let rows = storage.iter()?;
         let mut text_index = text_index;
         let mut vector_index = vector_index;
-        for (id, bytes) in rows {
-            let stored: StoredMemory = bincode::deserialize(&bytes)
-                .map_err(|e| duxx_core::Error::Storage(format!("decode memory id={id}: {e}")))?;
-            if stored.embedding.len() != dim {
-                return Err(duxx_core::Error::Storage(format!(
-                    "memory id={id} has dim {} but store expects {dim}",
-                    stored.embedding.len()
-                )));
-            }
-            if !indices_intact {
-                vector_index.insert(id, stored.embedding.clone())?;
-                text_index.insert(id, stored.text.clone())?;
-            }
-            let mem = Memory {
-                id,
-                key: stored.key,
-                text: stored.text,
-                embedding: stored.embedding,
-                importance: stored.importance,
-                created_at_unix_ns: stored.created_at_unix_ns,
-                kind: stored.kind,
-                tags: stored.tags,
-                provenance: stored.provenance,
-                access_count: stored.access_count,
-                last_recalled_unix_ns: stored.last_recalled_unix_ns,
-            };
-            by_id.insert(id, mem);
-            if id > max_id {
-                max_id = id;
-            }
-        }
-        if !indices_intact && row_count > 0 {
-            tracing::info!(
-                rows = row_count,
-                "rebuilt indices from row store (cold path)"
-            );
-        } else if indices_intact {
-            tracing::info!(rows = row_count, "skipped index rebuild (loaded from disk)");
+        let have_vector = vector_index.ids();
+        let text_count = text_index.len();
+        let rebuild_text = text_count != row_count;
+        if rebuild_text {
+            text_index.rebuild(&[])?;
+            text_index.set_commit_every(BULK_TEXT_COMMIT_EVERY);
         }
 
-        let inner = Arc::new(Inner {
+        // 3. Walk the row store once: rebuild `by_id` (never persisted on its
+        //    own) and fill whatever step 2 found missing.
+        let mut by_id = RowMap::new(lean, row_count);
+        let mut max_id = 0u64;
+        let mut vectors_added = 0usize;
+        storage.for_each(&mut |id, bytes| {
+            let stored = decode_stored(id, bytes, dim)?;
+            if !have_vector.contains(&id) {
+                vector_index.insert(id, stored.embedding.clone())?;
+                vectors_added += 1;
+            }
+            if rebuild_text {
+                text_index.insert(id, stored.text.clone())?;
+            }
+            let mem = Memory::from_stored(id, stored);
+            by_id.insert(if lean { mem.into_lean() } else { mem });
+            max_id = max_id.max(id);
+            Ok(())
+        })?;
+        drop(have_vector);
+        if rebuild_text {
+            text_index.flush()?;
+            text_index.set_commit_every(duxx_index::text::DEFAULT_COMMIT_EVERY);
+        }
+        tracing::info!(
+            rows = row_count,
+            vectors_loaded = vector_index.len() - vectors_added,
+            vectors_added,
+            text_docs_before = text_count,
+            text_rebuilt = rebuild_text,
+            lean,
+            "opened memory store"
+        );
+
+        let inner = Arc::new(Self::persistent_inner(
             dim,
-            by_id: RwLock::new(by_id),
-            vector_index: RwLock::new(vector_index),
-            text_index: RwLock::new(text_index),
-            next_id: RwLock::new(max_id + 1),
-            bus: ChangeBus::default(),
-            storage: Some(storage),
-            max_rows: RwLock::new(None),
-            evict_half_life: RwLock::new(Duration::from_secs(24 * 60 * 60)),
-            evictions_total: std::sync::atomic::AtomicU64::new(0),
-            compactions_total: std::sync::atomic::AtomicU64::new(0),
-            auto_compact_ratio: RwLock::new(Some(DEFAULT_AUTO_COMPACT_RATIO)),
-            idempotency: RwLock::new(HashMap::new()),
-            idempotency_ttl: RwLock::new(DEFAULT_IDEMPOTENCY_TTL),
-            retention: RwLock::new(None),
-            reinforce_on_recall: RwLock::new(true),
-        });
+            by_id,
+            vector_index,
+            text_index,
+            max_id + 1,
+            storage,
+            lean,
+        ));
         Ok(MemoryStore { inner })
     }
 
@@ -1110,7 +1278,7 @@ impl MemoryStore {
             }
             true
         };
-        let keep = |id: u64| by_id.get(&id).map(in_scope).unwrap_or(false);
+        let keep = |id: u64| by_id.get(id).is_some_and(|m| in_scope(&m));
         // Plain recall keeps the candidate depth of unscoped hybrid recall.
         let per = if filter.is_some() {
             (k * 8).max(128)
@@ -1121,9 +1289,17 @@ impl MemoryStore {
             hybrid_recall_scoped(&v, &t, query_vec, query_text, k, per, &keep)?;
         if hits.len() < k && (key.is_some() || filter.is_some()) {
             let mut ranked: Vec<(u64, f32)> = by_id
-                .values()
+                .iter()
                 .filter(|m| in_scope(m))
-                .map(|m| (m.id, duxx_index::cosine(query_vec, &m.embedding)))
+                .filter_map(|m| {
+                    if self.inner.lean {
+                        // Lean rows hold no embedding: read it back.
+                        let stored = self.read_stored(m.id)?;
+                        Some((m.id, duxx_index::cosine(query_vec, &stored.embedding)))
+                    } else {
+                        Some((m.id, duxx_index::cosine(query_vec, &m.embedding)))
+                    }
+                })
                 .collect();
             ranked.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
             let text: Vec<(u64, f32)> = t
@@ -1135,12 +1311,26 @@ impl MemoryStore {
         }
         let mut out = Vec::with_capacity(hits.len());
         for h in hits {
-            if let Some(m) = by_id.get(&h.id) {
+            if let Some(m) = by_id.get(h.id) {
                 out.push(MemoryHit {
-                    memory: m.clone(),
+                    memory: m.into_owned(),
                     score: h.score,
                 });
             }
+        }
+        if self.inner.lean {
+            // Read the returned rows' text and embedding back from storage,
+            // after letting go of every lock.
+            drop(by_id);
+            drop(t);
+            drop(v);
+            out = out
+                .into_iter()
+                .map(|h| MemoryHit {
+                    memory: self.hydrate(h.memory),
+                    score: h.score,
+                })
+                .collect();
         }
         Ok(out)
     }
@@ -1161,10 +1351,10 @@ impl MemoryStore {
         let now = now_unix_ns();
         let mut by_id = self.inner.by_id.write();
         for id in ids {
-            if let Some(m) = by_id.get_mut(&id) {
+            by_id.update(id, |m| {
                 m.access_count = m.access_count.saturating_add(1);
                 m.last_recalled_unix_ns = now;
-            }
+            });
         }
     }
 
@@ -1393,7 +1583,7 @@ mod tests {
         s.remember("u", "low2", embed("low2", DIM)).unwrap(); // triggers eviction
         assert_eq!(s.len(), 2);
         assert!(
-            s.inner.by_id.read().contains_key(&vip),
+            s.inner.by_id.read().contains(vip),
             "high-importance memory must survive eviction"
         );
     }
@@ -1437,15 +1627,15 @@ mod tests {
 
         let live = s.inner.by_id.read();
         assert!(
-            live.contains_key(&workhorse),
+            live.contains(workhorse),
             "a low-importance memory recalled many times must survive eviction"
         );
         assert!(
-            !live.contains_key(&vip),
+            !live.contains(vip),
             "a high-importance memory never recalled must be the one evicted"
         );
         assert!(
-            live.get(&workhorse).unwrap().access_count >= 10,
+            live.get(workhorse).unwrap().access_count >= 10,
             "recalls must be recorded as usage"
         );
     }
@@ -1460,7 +1650,7 @@ mod tests {
             s.recall("u", "note", &embed("note", DIM), 5).unwrap();
         }
         assert_eq!(
-            s.inner.by_id.read().get(&id).unwrap().access_count,
+            s.inner.by_id.read().get(id).unwrap().access_count,
             0,
             "disabled reinforcement must not mutate usage"
         );
@@ -1674,8 +1864,8 @@ mod tests {
 
         // The first two (oldest -> lowest decayed importance) are gone.
         let by_id = s.inner.by_id.read();
-        assert!(!by_id.contains_key(&id_a), "alpha should be evicted");
-        assert!(!by_id.contains_key(&id_b), "beta should be evicted");
+        assert!(!by_id.contains(id_a), "alpha should be evicted");
+        assert!(!by_id.contains(id_b), "beta should be evicted");
     }
 
     #[test]
@@ -1759,7 +1949,7 @@ mod tests {
 
         // A survivor is still recallable; no forgotten row can surface.
         let survivor = ids[25];
-        let m = s.inner.by_id.read().get(&survivor).cloned().unwrap();
+        let m = s.inner.by_id.read().get(survivor).unwrap().into_owned();
         let hits = s.recall("u", &m.text, &m.embedding, 10).unwrap();
         assert!(
             hits.iter().any(|h| h.memory.id == survivor),
@@ -1932,7 +2122,7 @@ mod tests {
         // Half-life 1ms → after a few ms, importance should be near zero.
         let s = MemoryStore::new(8);
         let id = s.remember("u", "test", embed("test", 8)).unwrap();
-        let m = s.inner.by_id.read().get(&id).cloned().unwrap();
+        let m = s.inner.by_id.read().get(id).unwrap().into_owned();
         std::thread::sleep(std::time::Duration::from_millis(20));
         let eff = m.effective_importance(std::time::Duration::from_millis(1));
         assert!(
@@ -2013,6 +2203,365 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
+    /// Every row in `by_id` is lean (no text, no embedding).
+    fn all_rows_lean(s: &MemoryStore) -> bool {
+        s.inner
+            .by_id
+            .read()
+            .all()
+            .iter()
+            .all(|m| m.text.is_empty() && m.embedding.is_empty())
+    }
+
+    const LEAN_TEXTS: [&str; 6] = [
+        "I lost my wallet at the cafe",
+        "Favorite color is blue",
+        "Tracking number DX-002341",
+        "The train to Pune leaves at nine",
+        "Monsoon rainfall in Kerala this week",
+        "Railway recruitment results announced",
+    ];
+
+    #[cfg(feature = "redb-store")]
+    #[test]
+    fn lean_open_at_keeps_text_on_disk_and_recall_returns_full_rows() {
+        const DIM: usize = 16;
+        let dir = std::env::temp_dir().join(format!("duxx-lean-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        {
+            let store = MemoryStore::open_at_opts(DIM, 1_000, &dir, true).unwrap();
+            assert!(store.is_lean());
+            for t in LEAN_TEXTS {
+                store.remember("web", t, embed(t, DIM)).unwrap();
+            }
+            assert_eq!(store.len(), LEAN_TEXTS.len());
+            assert!(all_rows_lean(&store), "rows in memory must be lean");
+            let hits = store
+                .recall("web", "wallet", &embed("lost my wallet", DIM), 3)
+                .unwrap();
+            assert!(!hits.is_empty());
+            assert_eq!(hits[0].memory.text, "I lost my wallet at the cafe");
+            assert_eq!(hits[0].memory.embedding.len(), DIM);
+            assert!(all_rows_lean(&store), "recall must not fill rows back in");
+        }
+
+        // Reopen lean: the same answers, still lean.
+        {
+            let store = MemoryStore::open_at_opts(DIM, 1_000, &dir, true).unwrap();
+            assert_eq!(store.len(), LEAN_TEXTS.len());
+            assert!(all_rows_lean(&store));
+            let hits = store
+                .recall("web", "monsoon", &embed("monsoon rainfall", DIM), 3)
+                .unwrap();
+            assert_eq!(hits[0].memory.text, "Monsoon rainfall in Kerala this week");
+            let all = store.all_memories();
+            assert_eq!(all.len(), LEAN_TEXTS.len());
+            assert!(all
+                .iter()
+                .all(|m| !m.text.is_empty() && m.embedding.len() == DIM));
+        }
+
+        // The same directory opens normally too: lean is a memory layout, not a file format.
+        {
+            let store = MemoryStore::open_at_opts(DIM, 1_000, &dir, false).unwrap();
+            assert!(!store.is_lean());
+            assert!(store
+                .inner
+                .by_id
+                .read()
+                .all()
+                .iter()
+                .all(|m| !m.text.is_empty() && m.embedding.len() == DIM));
+        }
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[cfg(feature = "redb-store")]
+    #[test]
+    fn lean_and_full_rank_identically() {
+        // The same directory (same HNSW dump, same tantivy index) opened in full
+        // mode and in lean mode must return the same rows with the same scores.
+        // Rows with equal scores come back in no fixed order (the fusion step
+        // does not break ties), so both sides are ordered by score, then id.
+        const DIM: usize = 16;
+        let dir = std::env::temp_dir().join(format!("duxx-lean-rank-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let queries = ["wallet cafe", "train Pune", "railway results", "blue"];
+        type Row = (u64, String, usize, f32);
+        let summary = |s: &MemoryStore, q: &str| -> Vec<Row> {
+            let mut rows: Vec<Row> = s
+                .recall("web", q, &embed(q, DIM), 10)
+                .unwrap()
+                .into_iter()
+                .map(|h| {
+                    (
+                        h.memory.id,
+                        h.memory.text,
+                        h.memory.embedding.len(),
+                        h.score,
+                    )
+                })
+                .collect();
+            rows.sort_by(|a, b| {
+                b.3.partial_cmp(&a.3)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+                    .then(a.0.cmp(&b.0))
+            });
+            rows
+        };
+        let full_results: Vec<Vec<Row>> = {
+            let full = MemoryStore::open_at_opts(DIM, 1_000, &dir, false).unwrap();
+            for i in 0..40 {
+                let t = format!("{} note {i}", LEAN_TEXTS[i % LEAN_TEXTS.len()]);
+                full.remember("web", t.clone(), embed(&t, DIM)).unwrap();
+            }
+            drop(full); // graceful: dumps HNSW, commits tantivy
+            let full = MemoryStore::open_at_opts(DIM, 1_000, &dir, false).unwrap();
+            queries.iter().map(|q| summary(&full, q)).collect()
+        };
+        let lean = MemoryStore::open_at_opts(DIM, 1_000, &dir, true).unwrap();
+        for (q, expected) in queries.iter().zip(full_results) {
+            assert!(!expected.is_empty());
+            assert_eq!(
+                summary(&lean, q),
+                expected,
+                "ranking or rows changed for {q}"
+            );
+        }
+        drop(lean);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[cfg(feature = "redb-store")]
+    #[test]
+    fn lean_compact_rebuilds_from_storage() {
+        const DIM: usize = 16;
+        let dir = std::env::temp_dir().join(format!("duxx-lean-compact-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = MemoryStore::open_at_opts(DIM, 1_000, &dir, true).unwrap();
+        store.set_auto_compact_ratio(None);
+        let mut ids = Vec::new();
+        for i in 0..80 {
+            let t = format!("{} item {i}", LEAN_TEXTS[i % LEAN_TEXTS.len()]);
+            ids.push(store.remember("web", t.clone(), embed(&t, DIM)).unwrap());
+        }
+        for id in ids.iter().take(30) {
+            assert!(store.forget(*id));
+        }
+        let reclaimed = store.compact().unwrap();
+        assert_eq!(reclaimed, 30);
+        assert_eq!(store.inner.vector_index.read().len(), 50);
+        assert!(all_rows_lean(&store));
+        let hits = store
+            .recall(
+                "web",
+                "railway",
+                &embed("Railway recruitment results announced", DIM),
+                5,
+            )
+            .unwrap();
+        assert!(!hits.is_empty());
+        assert!(hits.iter().all(|h| !h.memory.text.is_empty()));
+        assert!(hits.iter().all(|h| !ids[..30].contains(&h.memory.id)));
+        drop(store);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[cfg(feature = "redb-store")]
+    #[test]
+    fn lean_with_storage_roundtrip() {
+        const DIM: usize = 16;
+        let dir = std::env::temp_dir().join(format!("duxx-lean-ws-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("m.redb");
+        {
+            let storage: Arc<dyn Storage> =
+                Arc::new(duxx_storage::RedbStorage::open(&path).unwrap());
+            let store = MemoryStore::with_storage_opts(DIM, 1_000, storage, true).unwrap();
+            for t in LEAN_TEXTS {
+                store.remember("web", t, embed(t, DIM)).unwrap();
+            }
+            assert!(all_rows_lean(&store));
+        }
+        {
+            let storage: Arc<dyn Storage> =
+                Arc::new(duxx_storage::RedbStorage::open(&path).unwrap());
+            let store = MemoryStore::with_storage_opts(DIM, 1_000, storage, true).unwrap();
+            assert_eq!(store.len(), LEAN_TEXTS.len());
+            assert!(all_rows_lean(&store));
+            let hits = store
+                .recall(
+                    "web",
+                    "tracking",
+                    &embed("Tracking number DX-002341", DIM),
+                    3,
+                )
+                .unwrap();
+            assert_eq!(hits[0].memory.text, "Tracking number DX-002341");
+        }
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[cfg(feature = "redb-store")]
+    #[test]
+    fn open_at_clears_a_text_index_that_does_not_match_the_rows() {
+        // A hard kill used to leave tantivy with more documents than rows, and
+        // every later open re-added every row on top. Now a mismatched text
+        // index is cleared and reloaded, and the vector graph is left alone.
+        const DIM: usize = 16;
+        let dir = std::env::temp_dir().join(format!("duxx-text-dupes-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        {
+            let store = MemoryStore::open_at_opts(DIM, 1_000, &dir, false).unwrap();
+            for t in LEAN_TEXTS {
+                store.remember("web", t, embed(t, DIM)).unwrap();
+            }
+        }
+        // Simulate the old duplication: every row indexed twice.
+        {
+            let mut t = TextIndex::open(dir.join("tantivy")).unwrap();
+            for (i, text) in LEAN_TEXTS.iter().enumerate() {
+                t.insert(i as u64 + 1, text.to_string()).unwrap();
+            }
+            t.flush().unwrap();
+            assert_eq!(t.len(), LEAN_TEXTS.len() * 2);
+        }
+        let store = MemoryStore::open_at_opts(DIM, 1_000, &dir, true).unwrap();
+        assert_eq!(store.inner.text_index.read().len(), LEAN_TEXTS.len());
+        assert_eq!(store.inner.vector_index.read().len(), LEAN_TEXTS.len());
+        let hits = store
+            .recall("web", "wallet", &embed("lost my wallet", DIM), 3)
+            .unwrap();
+        assert_eq!(hits[0].memory.text, "I lost my wallet at the cafe");
+        drop(store);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[cfg(feature = "redb-store")]
+    #[test]
+    fn open_at_adds_only_the_vectors_a_dump_is_missing() {
+        // Rows written after the last HNSW dump (a hard kill) are added on
+        // open; rows the dump already holds are not inserted again.
+        const DIM: usize = 16;
+        let dir = std::env::temp_dir().join(format!("duxx-vec-missing-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        {
+            let store = MemoryStore::open_at_opts(DIM, 1_000, &dir, false).unwrap();
+            for t in LEAN_TEXTS {
+                store.remember("web", t, embed(t, DIM)).unwrap();
+            }
+        } // graceful: the dump holds every row so far
+        let late = "Late row written after the dump";
+        {
+            let s = duxx_storage::RedbStorage::open(dir.join("store.redb")).unwrap();
+            let row = StoredMemory {
+                id: 100,
+                key: "web".into(),
+                text: late.into(),
+                embedding: embed(late, DIM),
+                importance: 1.0,
+                created_at_unix_ns: 1,
+                kind: None,
+                tags: Vec::new(),
+                provenance: None,
+                access_count: 0,
+                last_recalled_unix_ns: 0,
+            };
+            s.put(100, &bincode::serialize(&row).unwrap()).unwrap();
+        }
+        let store = MemoryStore::open_at_opts(DIM, 1_000, &dir, false).unwrap();
+        assert_eq!(store.len(), LEAN_TEXTS.len() + 1);
+        assert_eq!(
+            store.inner.vector_index.read().len(),
+            LEAN_TEXTS.len() + 1,
+            "one vector added, none duplicated"
+        );
+        assert_eq!(store.inner.text_index.read().len(), LEAN_TEXTS.len() + 1);
+        let hits = store
+            .recall("web", "late row", &embed(late, DIM), 3)
+            .unwrap();
+        assert_eq!(hits[0].memory.id, 100);
+        drop(store);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn in_memory_store_is_never_lean() {
+        let s = MemoryStore::new(8);
+        assert!(!s.is_lean());
+        s.remember("u", "kept in full", embed("kept", 8)).unwrap();
+        assert!(!all_rows_lean(&s));
+    }
+
+    #[cfg(feature = "redb-store")]
+    #[test]
+    fn lean_rows_keep_scope_filters_scan_and_reinforcement() {
+        // The master-only paths (key scope, metadata filters, keyset scan,
+        // usage reinforcement) must behave the same with lean rows.
+        const DIM: usize = 16;
+        let dir = std::env::temp_dir().join(format!("duxx-lean-scope-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = MemoryStore::open_at_opts(DIM, 1_000, &dir, true).unwrap();
+        for i in 0..30 {
+            let t = format!("{} other {i}", LEAN_TEXTS[i % LEAN_TEXTS.len()]);
+            store.remember("other", t.clone(), embed(&t, DIM)).unwrap();
+        }
+        let mine = store
+            .remember_with(
+                "mine",
+                "Tracking number DX-002341",
+                embed("Tracking number DX-002341", DIM),
+                MemoryMeta {
+                    kind: Some("fact".into()),
+                    tags: vec!["shipping".into()],
+                    provenance: Some("ticket-7".into()),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let hits = store
+            .recall(
+                "mine",
+                "tracking",
+                &embed("Tracking number DX-002341", DIM),
+                5,
+            )
+            .unwrap();
+        assert_eq!(hits.len(), 1, "only the key's own row");
+        assert_eq!(hits[0].memory.id, mine);
+        assert_eq!(hits[0].memory.text, "Tracking number DX-002341");
+        assert_eq!(hits[0].memory.embedding.len(), DIM);
+        assert_eq!(hits[0].memory.kind.as_deref(), Some("fact"));
+        assert_eq!(hits[0].memory.provenance.as_deref(), Some("ticket-7"));
+        assert_eq!(
+            store.inner.by_id.read().get(mine).unwrap().access_count,
+            1,
+            "recall reinforces lean rows"
+        );
+        let filtered = store
+            .recall_filtered(
+                "mine",
+                "tracking",
+                &embed("Tracking number DX-002341", DIM),
+                5,
+                &RecallFilter {
+                    tags_any: vec!["shipping".into()],
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(filtered.len(), 1);
+        let (page, next) = store.scan(0, 10);
+        assert_eq!(page.len(), 10);
+        assert!(page.iter().all(|m| !m.text.is_empty()));
+        assert!(next.is_some());
+        assert!(all_rows_lean(&store));
+        drop(store);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
     #[cfg(feature = "redb-store")]
     #[test]
     fn decay_continues_across_restart() {
@@ -2033,7 +2582,7 @@ mod tests {
             id = store
                 .remember("u", "remembered_long_ago", embed("ancient", DIM))
                 .unwrap();
-            let m = store.inner.by_id.read().get(&id).cloned().unwrap();
+            let m = store.inner.by_id.read().get(id).unwrap().into_owned();
             original_ts = m.created_at_unix_ns;
             assert!(original_ts > 0);
         }
@@ -2045,7 +2594,7 @@ mod tests {
             let storage: Arc<dyn Storage> =
                 Arc::new(duxx_storage::RedbStorage::open(&path).unwrap());
             let store = MemoryStore::with_storage(DIM, 1_000, storage).unwrap();
-            let m = store.inner.by_id.read().get(&id).cloned().unwrap();
+            let m = store.inner.by_id.read().get(id).unwrap().into_owned();
             assert_eq!(
                 m.created_at_unix_ns, original_ts,
                 "timestamp must be preserved across restart"
