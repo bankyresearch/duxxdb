@@ -881,7 +881,7 @@ impl DatasetRegistry {
         let raw = self.inner.vector_index.read().search(&query_vec, fetch_k);
         let id_to_key = self.inner.id_to_key.read();
         let mut out = Vec::with_capacity(raw.len());
-        for (id, dist) in raw {
+        for (id, similarity) in raw {
             let (dname, dversion, row_id) = match id_to_key.get(&id) {
                 Some(k) => k.clone(),
                 None => continue,
@@ -899,7 +899,8 @@ impl DatasetRegistry {
                 Some(r) => r,
                 None => continue,
             };
-            let sim = (1.0 - dist).clamp(0.0, 1.0);
+            // `search` already returns cosine similarity (higher = closer).
+            let sim = (1.0 - similarity).clamp(0.0, 1.0);
             out.push(DatasetHit {
                 dataset: dname,
                 version: dversion,
@@ -1118,6 +1119,24 @@ mod tests {
         let hits = r.search("hello world", 1, None).unwrap();
         assert!(!hits.is_empty());
         assert!(hits[0].row.text.contains("hello"));
+    }
+
+    #[test]
+    fn search_scores_are_similarity_highest_first() {
+        // Regression: scores were 1 - similarity (exact match about 0).
+        let r = reg();
+        let rows = vec![
+            row("hello world how are you", "eval"),
+            row("refund policy for damaged items", "eval"),
+            row("forecast rain in the mountains", "eval"),
+        ];
+        r.add("d", rows, serde_json::Value::Null).unwrap();
+        let hits = r.search("hello world how are you", 3, None).unwrap();
+        assert_eq!(hits[0].row.text, "hello world how are you");
+        assert!(hits[0].score > 0.99, "exact match scored {}", hits[0].score);
+        for w in hits.windows(2) {
+            assert!(w[0].score >= w[1].score, "scores not descending");
+        }
     }
 
     #[test]
