@@ -271,9 +271,76 @@ pub fn lean_rows_from_env() -> bool {
         .unwrap_or(false)
 }
 
+/// Row layout written by 0.2.x to 0.4.x: [`StoredMemory`] without metadata
+/// or usage counters.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct StoredMemoryV1 {
+    id: u64,
+    key: String,
+    text: String,
+    embedding: Vec<f32>,
+    importance: f32,
+    created_at_unix_ns: u128,
+}
+
+/// Row layout written before creation times were stored (Phase 2.4).
+#[derive(serde::Serialize, serde::Deserialize)]
+struct StoredMemoryV0 {
+    id: u64,
+    key: String,
+    text: String,
+    embedding: Vec<f32>,
+    importance: f32,
+}
+
+/// Decode a persisted row in any layout this crate has written.
+///
+/// bincode is not self-describing, so `#[serde(default)]` cannot fill in
+/// fields an older row lacks: an old row is simply shorter. The current
+/// layout is tried first; an older row is too short for it and fails with
+/// an end-of-input error, so it can never be misread as a newer one. Older
+/// rows load with no metadata and zero usage counters.
+fn decode_row(bytes: &[u8]) -> bincode::Result<StoredMemory> {
+    let current = match bincode::deserialize::<StoredMemory>(bytes) {
+        Ok(row) => return Ok(row),
+        Err(e) => e,
+    };
+    if let Ok(v1) = bincode::deserialize::<StoredMemoryV1>(bytes) {
+        return Ok(StoredMemory {
+            id: v1.id,
+            key: v1.key,
+            text: v1.text,
+            embedding: v1.embedding,
+            importance: v1.importance,
+            created_at_unix_ns: v1.created_at_unix_ns,
+            kind: None,
+            tags: Vec::new(),
+            provenance: None,
+            access_count: 0,
+            last_recalled_unix_ns: 0,
+        });
+    }
+    if let Ok(v0) = bincode::deserialize::<StoredMemoryV0>(bytes) {
+        return Ok(StoredMemory {
+            id: v0.id,
+            key: v0.key,
+            text: v0.text,
+            embedding: v0.embedding,
+            importance: v0.importance,
+            created_at_unix_ns: 0,
+            kind: None,
+            tags: Vec::new(),
+            provenance: None,
+            access_count: 0,
+            last_recalled_unix_ns: 0,
+        });
+    }
+    Err(current)
+}
+
 /// Decode one persisted row and check its dimension.
 fn decode_stored(id: u64, bytes: &[u8], dim: usize) -> Result<StoredMemory> {
-    let stored: StoredMemory = bincode::deserialize(bytes)
+    let stored = decode_row(bytes)
         .map_err(|e| duxx_core::Error::Storage(format!("decode memory id={id}: {e}")))?;
     if stored.embedding.len() != dim {
         return Err(duxx_core::Error::Storage(format!(
@@ -466,7 +533,7 @@ impl MemoryStore {
     fn read_stored(&self, id: u64) -> Option<StoredMemory> {
         let s = self.inner.storage.as_ref()?;
         match s.get(id) {
-            Ok(Some(bytes)) => match bincode::deserialize::<StoredMemory>(&bytes) {
+            Ok(Some(bytes)) => match decode_row(&bytes) {
                 Ok(stored) => Some(stored),
                 Err(e) => {
                     tracing::warn!(id, error = %e, "lean rows: stored row did not decode");
@@ -2559,6 +2626,95 @@ mod tests {
         assert!(next.is_some());
         assert!(all_rows_lean(&store));
         drop(store);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn decode_row_reads_every_layout() {
+        let emb = embed("legacy", 8);
+        let v1 = StoredMemoryV1 {
+            id: 7,
+            key: "u".into(),
+            text: "written by 0.4".into(),
+            embedding: emb.clone(),
+            importance: 0.5,
+            created_at_unix_ns: 42,
+        };
+        let row = decode_row(&bincode::serialize(&v1).unwrap()).unwrap();
+        assert_eq!(
+            (row.id, row.text.as_str(), row.created_at_unix_ns),
+            (7, "written by 0.4", 42)
+        );
+        assert!(row.kind.is_none() && row.tags.is_empty() && row.access_count == 0);
+
+        let v0 = StoredMemoryV0 {
+            id: 3,
+            key: "u".into(),
+            text: "older still".into(),
+            embedding: emb.clone(),
+            importance: 1.0,
+        };
+        let row = decode_row(&bincode::serialize(&v0).unwrap()).unwrap();
+        assert_eq!((row.id, row.created_at_unix_ns), (3, 0));
+
+        let current = StoredMemory {
+            id: 9,
+            key: "u".into(),
+            text: "current".into(),
+            embedding: emb,
+            importance: 0.25,
+            created_at_unix_ns: 5,
+            kind: Some("fact".into()),
+            tags: vec!["t".into()],
+            provenance: Some("p".into()),
+            access_count: 4,
+            last_recalled_unix_ns: 6,
+        };
+        let row = decode_row(&bincode::serialize(&current).unwrap()).unwrap();
+        assert_eq!(row.kind.as_deref(), Some("fact"));
+        assert_eq!((row.access_count, row.last_recalled_unix_ns), (4, 6));
+        assert!(decode_row(b"").is_err());
+    }
+
+    #[cfg(feature = "redb-store")]
+    #[test]
+    fn a_store_written_by_0_4_opens_and_recalls() {
+        // Rows in the 0.4.x layout, written straight to the row store, as an
+        // upgraded server would find them.
+        const DIM: usize = 16;
+        let dir = std::env::temp_dir().join(format!("duxx-v04-rows-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        {
+            let s = duxx_storage::RedbStorage::open(dir.join("store.redb")).unwrap();
+            for (i, t) in LEAN_TEXTS.iter().enumerate() {
+                let id = i as u64 + 1;
+                let row = StoredMemoryV1 {
+                    id,
+                    key: "web".into(),
+                    text: t.to_string(),
+                    embedding: embed(t, DIM),
+                    importance: 1.0,
+                    created_at_unix_ns: 1_700_000_000_000_000_000,
+                };
+                s.put(id, &bincode::serialize(&row).unwrap()).unwrap();
+            }
+        }
+        for lean in [false, true] {
+            let store = MemoryStore::open_at_opts(DIM, 1_000, &dir, lean).unwrap();
+            assert_eq!(store.len(), LEAN_TEXTS.len());
+            let hits = store
+                .recall("web", "wallet", &embed("lost my wallet", DIM), 3)
+                .unwrap();
+            assert_eq!(
+                hits[0].memory.text, "I lost my wallet at the cafe",
+                "lean={lean}"
+            );
+            // New rows are written in the current layout beside the old ones.
+            let id = store
+                .remember("web", "added after the upgrade", embed("upgrade", DIM))
+                .unwrap();
+            assert!(store.forget(id));
+        }
         std::fs::remove_dir_all(&dir).ok();
     }
 
