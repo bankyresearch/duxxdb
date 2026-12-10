@@ -7,12 +7,12 @@ By default every DuxxDB store is in memory, and its data is gone when the proces
 | Data | Setting that makes it durable | Without it |
 |---|---|---|
 | Memories (`REMEMBER` and friends) | `--storage dir:<path>` or `redb:<file>` | In memory |
-| Traces, prompts, datasets, evals, replay, cost | `--phase7-storage dir:<path>`; on `master` also implied by `--storage dir:<path>` (stored in `<path>/phase7`) | In memory |
+| Traces, prompts, datasets, evals, replay, cost | `--storage dir:<path>` (stored in `<path>/phase7`), or `--phase7-storage dir:<path>` | In memory |
 | Sessions (`SET` / `GET` / `DEL`) | none | Always in memory, with a sliding TTL |
 | Documents (`DOC.*`) | none | Always in memory; re-ingest after a restart |
 | Tool cache (MCP, embedded) | none | Always in memory |
 | `duxx-mcp` (everything) | none | Always in memory |
-| Usage counts (`access_count`, master only) | none | Reset to the stored value on restart |
+| Usage counts (`access_count`) | none | Reset to the stored value on restart |
 
 ## Storage modes for memories
 
@@ -20,14 +20,27 @@ By default every DuxxDB store is in memory, and its data is gone when the proces
 |---|---|---|---|
 | none / `memory:` | memory | memory | Data lost. |
 | `redb:<file>` | redb file | memory | Indexes are rebuilt from all rows on every start: re-embedding is not needed, but the HNSW graph and BM25 index are rebuilt, which takes time proportional to the number of memories. |
-| `dir:<path>` | redb file in the directory | tantivy and HNSW files in the directory | After a clean shutdown, indexes load from disk. After a crash or kill, they're rebuilt from the rows. |
+| `dir:<path>` | redb file in the directory | tantivy and HNSW files in the directory | After a clean shutdown, indexes load from disk. After a crash or kill, they're repaired from the rows: the vector index gets only the rows it's missing, and the text index is reloaded if its document count differs from the row count. |
 
 Use `dir:` in production. It's also the only mode `duxx-snapshot` and `duxx-export` accept, and the only one `duxx-grpc` supports.
 
 !!! warning "Clean shutdown means SIGINT"
-    The servers save the indexes only when stopped with Ctrl+C (SIGINT). SIGTERM, the default for Docker, systemd and Kubernetes, ends the process without saving them, so the next start rebuilds. No rows are lost either way. See [Deployment](../operations/deployment.md).
+    The servers save the indexes only when stopped with Ctrl+C (SIGINT). SIGTERM, the default for Docker, systemd and Kubernetes, ends the process without saving them, so the next start repairs them from the rows. No rows are lost either way. See [Deployment](../operations/deployment.md).
+
+### Layout of a `dir:` store
+
+| Path | Holds |
+|---|---|
+| `store.redb` | The rows: the source of truth |
+| `tantivy/` | The BM25 text index |
+| `hnsw/` | The vector index: `duxx_hnsw.*` files for the default graph, or `duxx_compact.chn` with `DUXX_VECTOR_INDEX=compact` |
+| `phase7/` | Traces, prompts, datasets, evals, replay and cost, when the server was started with `--storage dir:` and no `--phase7-storage` |
+
+Both index directories can be rebuilt from `store.redb`. Switching `DUXX_VECTOR_INDEX` or `DUXX_TEXT_TOKENIZER` leaves the rows alone, and the next open fills the affected index from the rows. See [Hybrid recall](hybrid-recall.md#vector-index).
 
 ## Storage for the other primitives
+
+Since 0.5.0, `duxx-server --storage dir:<path>` also stores these primitives under `<path>/phase7`, unless `--phase7-storage` (or `DUXX_PHASE7_STORAGE`) says otherwise. `--phase7-storage memory` keeps them in memory. In 0.4.x and earlier they stayed in memory unless `--phase7-storage` was set. `--storage redb:<file>` doesn't change the default.
 
 `--phase7-storage dir:<path>` creates one redb file per primitive (prompts, datasets, evals, replay, traces, cost) plus HNSW dump directories for the four with semantic search. `redb:` isn't accepted for this flag. In Python, pass `storage="redb:<file>"` to each registry.
 
@@ -45,7 +58,7 @@ duxx-snapshot verify  --snapshot ./backups/2026-12-10
 duxx-snapshot restore --snapshot ./backups/2026-12-10 --target dir:./data/duxx --force
 ```
 
-It copies files and doesn't coordinate with a running server, so stop the server (or snapshot a filesystem-level copy) first. `--force` moves an existing target aside instead of deleting it. Snapshot the `--phase7-storage` directory as well if you use it. The full procedure is in [Backup and restore](../operations/backup-restore.md), and the flags are in [CLI tools](../reference/cli-tools.md).
+It copies files and doesn't coordinate with a running server, so stop the server (or snapshot a filesystem-level copy) first. `--force` moves an existing target aside instead of deleting it. The default `phase7` directory inside a `dir:` store is part of the snapshot; snapshot a separate `--phase7-storage` directory as well if you use one. The full procedure is in [Backup and restore](../operations/backup-restore.md), and the flags are in [CLI tools](../reference/cli-tools.md).
 
 ## Export to Parquet
 

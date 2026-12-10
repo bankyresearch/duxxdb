@@ -12,14 +12,12 @@ Use memory for facts that should outlive a single conversation: user
 preferences, past decisions, summaries of earlier sessions. For scratch
 state that should expire, use [Sessions](sessions.md) instead.
 
-!!! info "Release status"
-    Version 0.4.3 (PyPI and the release binaries, built from the
-    `release/0.4.x` branch) has `remember`, `recall`, forget by id in the
-    embedded bindings and MCP, compaction and the row cap. Items marked
-    **Unreleased (on master)** below were added on `master` after that:
-    metadata, idempotency keys, batch writes, filtered recall, scans,
-    erasure by key or age, retention windows and usage reinforcement.
-    On a 0.4.3 server the new commands return `ERR unknown command`.
+!!! info "What's new in 0.5.0"
+    Recall is now scoped to the key (see [Keys](#keys-and-isolation)).
+    Metadata, idempotency keys, batch writes, filtered recall, scans,
+    erasure by key or age, retention windows and usage reinforcement are
+    also new in 0.5.0. A 0.4.x server replies `ERR unknown command` to the
+    new RESP commands. See [Upgrading](../operations/upgrading.md#upgrading-from-04x-to-050).
 
 ## Data model
 
@@ -28,42 +26,52 @@ Each memory is one row:
 | Field | Meaning |
 |---|---|
 | `id` | Integer assigned by the store, increasing with insertion order. |
-| `key` | A string you choose, usually a user or agent id. See [Keys](#keys-are-not-partitions). |
+| `key` | A string you choose, usually a user or agent id. Recall searches only this key. See [Keys](#keys-and-isolation). |
 | `text` | The memory content. Indexed for BM25. |
 | `embedding` | A vector of the store's dimension. Indexed for vector search. |
 | `importance` | Base importance, default `1.0`. Decays with age; used when the row cap evicts. |
 | `created_at_unix_ns` | Wall-clock insert time. |
-| `kind` | Optional free-form type, for example `"episodic"` or `"semantic"`. Unreleased (on master). |
-| `tags` | Optional list of labels for filtering. Unreleased (on master). |
-| `provenance` | Optional source id or URL. Unreleased (on master). |
-| `access_count` | How many times `recall` has returned the row. Unreleased (on master). |
+| `kind` | Optional free-form type, for example `"episodic"` or `"semantic"`. |
+| `tags` | Optional list of labels for filtering. |
+| `provenance` | Optional source id or URL. |
+| `access_count` | How many times `recall` has returned the row. |
 
 When you go through `duxx-server`, `duxx-grpc` or `duxx-mcp`, the server
 computes embeddings with its configured embedder, so you send only text.
 In the embedded bindings you pass the embedding yourself. See
 [Embeddings](../concepts/embeddings.md).
 
-## Keys are not partitions
+## Keys and isolation
 
-Every memory carries a `key`, and every recall call takes one. In the
-0.4.x releases (0.4.3 included) the key **does not restrict recall**:
-`MemoryStore::recall` ignores it and searches every row in the store.
-The MCP tool schema says the same thing: the `recall` key is "currently
-informational".
+Every memory carries a `key`, and every recall call takes one. Recall
+returns only memories stored under that key, on every surface (RESP,
+gRPC, MCP and the Python, Node and Rust APIs). A key with few rows is
+not crowded out by keys with many: when the index candidates hold fewer
+than `k` rows for the key, recall ranks that key's rows directly by
+vector similarity. That fallback walks the rows in memory, so it costs
+more on large stores.
 
-The key is stored with the row, returned in results, and used by
-erasure (`forget_by_key`, `FORGET.KEY`, gRPC `Erase`). It is not an
-isolation boundary.
+The embedded Rust API keeps an explicit cross-key path,
+`MemoryStore::recall_all_keys(query_text, query_vec, k)`. No server
+command exposes it.
 
-If different users or tenants must never see each other's memories:
+The key is also returned in results and used by erasure
+(`forget_by_key`, `FORGET.KEY`, gRPC `Erase`).
+
+!!! warning "Changed in 0.5.0"
+    In 0.4.x and earlier, recall ignored the key and searched every row
+    in the store. If your code stored memories under several keys and
+    relied on recalling them together, store them under one key or use
+    `recall_all_keys` in embedded Rust.
+
+The key scopes recall, but it is not an access boundary: any client that
+can read can pass any key. If different users or tenants must never see
+each other's memories:
 
 - use a separate `MemoryStore` per user or tenant in embedded mode, or
 - run a separate `duxx-server` per tenant. Access tokens control who
   can run which commands (see [Security](../operations/security.md)),
   but they do not split the memory store.
-
-!!! info "Fixed on `master` (unreleased)"
-    Since PR #62, recall on `master` is scoped to the key on every surface (RESP, gRPC, MCP, the bindings), and a key with few rows is not crowded out by larger ones. The Rust API keeps an explicit cross-key path, `MemoryStore::recall_all_keys`. The 0.4.x releases still behave as described above.
 
 ## Store and recall
 
@@ -91,10 +99,10 @@ If different users or tenants must never see each other's memories:
         print(h.id, h.key, round(h.score, 4), h.text)
     ```
 
-    With 0.4.3 this prints both rows, including Bob's, because recall
-    is not filtered by key. Each hit has `id`, `key`, `text` and `score`.
-    On master, hits also carry `importance`, `kind`, `tags`,
-    `provenance` and `access_count`.
+    This prints only Alice's row, because recall is scoped to the key.
+    (A 0.4.x build prints Bob's row too.) Each hit has `id`, `key`,
+    `text`, `score`, `importance`, `kind`, `tags`, `provenance` and
+    `access_count`.
 
 === "RESP"
 
@@ -163,8 +171,8 @@ If different users or tenants must never see each other's memories:
 
 ## Metadata, idempotency and batch writes
 
-!!! info "Unreleased"
-    Available on master; not in 0.4.3.
+!!! info "New in 0.5.0"
+    A 0.4.x server replies `ERR unknown command` to these commands.
 
 A memory can carry `importance`, `kind`, `tags` and `provenance`. All
 are optional; `importance` defaults to `1.0`. An idempotency key makes
@@ -231,8 +239,8 @@ the original id instead of inserting a duplicate.
 
 ## Filtered recall
 
-!!! info "Unreleased"
-    Available on master; not in 0.4.3.
+!!! info "New in 0.5.0"
+    A 0.4.x server replies `ERR unknown command` to these commands.
 
 A structured filter is applied before rank fusion, so the `k` results
 all match it. Every condition you set must hold.
@@ -271,8 +279,8 @@ all match it. Every condition you set must hold.
 
 ## Listing every memory
 
-!!! info "Unreleased"
-    Available on master; not in 0.4.3.
+!!! info "New in 0.5.0"
+    A 0.4.x server replies `ERR unknown command` to these commands.
 
 A scan pages through all rows in id order and stays stable while new
 rows are inserted. Start at cursor `0` and stop when there is no next
@@ -313,9 +321,11 @@ There are three ways to remove memories:
 
 | Operation | Removes | Python | RESP | gRPC | MCP |
 |---|---|---|---|---|---|
-| Forget by id | one row | `forget(id)` | `FORGET id` (unreleased) | no | `forget` |
-| Erase by key | every row with that key | `forget_by_key(key)` (unreleased) | `FORGET.KEY key` (unreleased) | `Erase` with `key` (unreleased) | `forget_by_key` (unreleased) |
-| Erase by age | rows older than N seconds | `forget_older_than(seconds)` (unreleased) | `FORGET.OLDER seconds` (unreleased) | `Erase` with `older_than_secs` (unreleased) | no |
+| Forget by id | one row | `forget(id)` | `FORGET id` | no | `forget` |
+| Erase by key | every row with that key | `forget_by_key(key)` | `FORGET.KEY key` | `Erase` with `key` | `forget_by_key` |
+| Erase by age | rows older than N seconds | `forget_older_than(seconds)` | `FORGET.OLDER seconds` | `Erase` with `older_than_secs` | no |
+
+All of these except `forget` in the embedded bindings and MCP are new in 0.5.0.
 
 `forget` returns whether the id existed (`:1` or `:0` on RESP). Erasure
 by key or age returns the number of rows removed.
@@ -328,7 +338,7 @@ recoverable trace, call compact after erasing:
 === "Python"
 
     ```python
-    removed = store.forget_by_key("alice")   # unreleased (on master)
+    removed = store.forget_by_key("alice")
     store.compact()
     ```
 
@@ -338,8 +348,6 @@ recoverable trace, call compact after erasing:
     FORGET.KEY alice
     COMPACT
     ```
-
-    `FORGET.KEY` is unreleased (on master); `COMPACT` is in 0.4.3.
 
 === "gRPC"
 
@@ -357,8 +365,8 @@ recoverable trace, call compact after erasing:
 
 ### Retention window
 
-!!! info "Unreleased"
-    Available on master; not in 0.4.3.
+!!! info "New in 0.5.0"
+    Not available in 0.4.x.
 
 `set_retention(seconds)` keeps a rolling window: after every write,
 rows older than the window are purged. Pass `None` to keep rows forever
@@ -386,8 +394,8 @@ auto-compaction threshold (default `0.20`).
 
 On the server, `COMPACT` (RESP), `Compact` (gRPC) and `compact` (MCP)
 do the same. `duxx-server --auto-compact-ratio R` (or
-`DUXX_AUTO_COMPACT_RATIO`; `off` disables) sets the threshold; that flag
-is unreleased (on master).
+`DUXX_AUTO_COMPACT_RATIO`; `off` disables) sets the threshold. The flag
+is new in 0.5.0.
 
 ## Row cap and eviction
 
@@ -415,10 +423,10 @@ So with equal importance the oldest rows go first, and a row stored with
 
 ### Usage-reinforced retention
 
-!!! info "Unreleased"
-    Available on master; not in 0.4.3.
+!!! info "New in 0.5.0"
+    In 0.4.x, eviction uses the decayed importance alone.
 
-On master, eviction uses a *utility* score that also rewards rows that
+Eviction uses a *utility* score that also rewards rows that
 recall actually returns:
 
 ```text
@@ -468,9 +476,37 @@ directory, so a clean shutdown and reopen skips the index rebuild. See
 [Persistence](../concepts/persistence.md) for storage specs and recovery
 after a crash.
 
-The 0.4.x release line also has two server settings that `master` does
-not: `DUXX_LEAN_ROWS=1` (keep row text on disk instead of in RAM) and
-`DUXX_TEXT_TOKENIZER=words`. They are on the release 0.4.x line only.
+If the process is killed without a clean shutdown, the next open
+brings the indexes back in line with the rows. The vector index keeps
+the graph it loaded and inserts only the rows it is missing. The text
+index is cleared and reloaded when its document count differs from the
+row count. (Before 0.4.2 every row was added again.)
+
+### Memory footprint
+
+Two settings cut the RAM a persistent store needs. Both apply only to
+stores with persistent storage (`open_at` or the servers' `--storage`)
+and are read when the store opens.
+
+**Lean rows.** `DUXX_LEAN_ROWS=1` (or `true`, `on`, `yes`) keeps only
+each row's metadata in memory: id, key, importance, timestamps, `kind`,
+`tags`, `provenance` and the usage counters. The text and embedding stay
+in the row store and are read back for the rows a call returns, one
+read per returned row. A lean row without tags or provenance takes about
+48 bytes of RAM. The indexes are unchanged, so ranking, filters,
+key scope and reinforcement work the same. `INFO` reports `lean_rows`
+and, with lean rows on, `row_map_bytes`.
+
+**Compact vector index.** `DUXX_VECTOR_INDEX=compact` replaces the
+default `hnsw_rs` graph with one that stores each vector as signed
+bytes: about 270 bytes per 128-d point instead of about 2.5 KB of graph
+on top of an `f32` vector. The quantised vectors cost some recall
+accuracy; `DUXX_VECTOR_EF` (default 256) trades search time for it. See
+[Vector index](../concepts/hybrid-recall.md#vector-index).
+
+Lean rows were added in 0.4.1 and the compact index in 0.5.0. Since
+0.5.0, lean rows also keep `kind`, `tags`, `provenance` and the usage
+counters in memory.
 
 ## Change events
 

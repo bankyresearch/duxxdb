@@ -6,7 +6,7 @@ The Rust crates are the engine itself, so embedding them gives you every primiti
 
 ```toml
 [dependencies]
-duxx-memory = { git = "https://github.com/bankyresearch/duxxdb", tag = "v0.4.3" }
+duxx-memory = { git = "https://github.com/bankyresearch/duxxdb", tag = "v0.5.0" }
 anyhow = "1"
 ```
 
@@ -65,7 +65,7 @@ Rows, the BM25 index and the HNSW graph are all kept in the directory, so a clea
 `duxx-embed` provides the same embedders the servers use. OpenAI and Cohere need the `http` feature and an API key in the environment:
 
 ```toml
-duxx-embed = { git = "https://github.com/bankyresearch/duxxdb", tag = "v0.4.3", features = ["http"] }
+duxx-embed = { git = "https://github.com/bankyresearch/duxxdb", tag = "v0.5.0", features = ["http"] }
 ```
 
 See [Embeddings](../concepts/embeddings.md) for the provider list and dimensions.

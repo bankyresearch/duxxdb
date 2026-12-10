@@ -5,7 +5,7 @@ This page lists every command-line flag and environment variable read by the thr
 A flag always wins over its environment variable. Run any server with `--help` to print its options.
 
 !!! info "Version availability"
-    Rows marked **master only** exist on `master` but not in the 0.4.3 release. Rows marked **0.4.x only** exist in the 0.4.1–0.4.3 releases but not yet on `master`. See [Changelog and versioning](../project/changelog.md).
+    This page describes 0.5.0. Rows marked **New in 0.5.0** don't exist in 0.4.x. See [Changelog and versioning](../project/changelog.md).
 
 ## duxx-server
 
@@ -20,12 +20,16 @@ duxx-server [OPTIONS]
 | `--addr HOST:PORT`, `-a` | — | `127.0.0.1:6379` | Address to listen on. Use `0.0.0.0:6379` to accept remote clients, and turn on authentication when you do. |
 | `--embedder SPEC`, `-e` | `DUXX_EMBEDDER` | `hash:32` | Embedding model. See [Embedder specs](#embedder-specs). |
 | `--storage SPEC`, `-s` | `DUXX_STORAGE` | in-memory | Where memories live. See [Storage specs](#storage-specs). |
-| `--phase7-storage SPEC` | `DUXX_PHASE7_STORAGE` | `memory` (0.4.x); on `master`, `<storage>/phase7` when `--storage dir:<storage>` is set | Where traces, prompts, datasets, evals, replays and costs live. `memory` or `dir:<directory>`. On `master`, `memory` opts out of the default. |
+| `--phase7-storage SPEC` | `DUXX_PHASE7_STORAGE` | `<storage>/phase7` when `--storage dir:<storage>` is set, otherwise `memory` | Where traces, prompts, datasets, evals, replays and costs live. `memory` or `dir:<directory>`. `memory` opts out of the default. Changed in 0.5.0: in 0.4.x the default was always `memory`. |
 | `--max-memories N` | `DUXX_MAX_MEMORIES` | unlimited | Memory row cap. On overflow, the row with the lowest decayed importance is evicted. |
-| `--auto-compact-ratio R` | `DUXX_AUTO_COMPACT_RATIO` | `0.20` | **master only.** Tombstone ratio at which a write triggers index compaction. `off` (or `none`, `disabled`, `0`) turns auto-compaction off. |
+| `--auto-compact-ratio R` | `DUXX_AUTO_COMPACT_RATIO` | `0.20` | **New in 0.5.0.** Tombstone ratio at which a write triggers index compaction. `off` (or `none`, `disabled`, `0`) turns auto-compaction off. |
 | `--drain-secs N` | — | `30` | On Ctrl+C or SIGTERM, how long to wait for open connections to finish. |
-| — | `DUXX_LEAN_ROWS` | off | **0.4.x only.** `1`, `true`, `on` or `yes` keeps each row's text and embedding on disk instead of in RAM. Needs persistent storage. Ranking is unchanged; each returned hit costs one disk read. |
-| — | `DUXX_TEXT_TOKENIZER` | default | **0.4.x only.** `words` keeps Indian-script words whole (combining marks and joiners stay inside the word). Changing it rebuilds the text index from the rows once. |
+| — | `DUXX_LEAN_ROWS` | off | `1`, `true`, `on` or `yes` keeps each row's text and embedding on disk instead of in RAM; metadata (key, importance, timestamps, kind, tags, provenance, usage counters) stays in RAM. Needs persistent storage. Ranking is unchanged; each returned hit costs one disk read. |
+| — | `DUXX_TEXT_TOKENIZER` | default | `words` keeps Indian-script words whole (combining marks and joiners stay inside the word). Changing it rebuilds the text index from the rows once. |
+| — | `DUXX_VECTOR_INDEX` | `hnsw` | **New in 0.5.0.** `compact` selects the compact HNSW graph (int8 vectors, flat links, about a tenth of the memory per point). Needs persistent storage; in-memory stores always use `hnsw`. Switching leaves the other kind's files alone, and the chosen index is filled from the rows on the next start. See [Vector index](../concepts/hybrid-recall.md#vector-index). |
+| — | `DUXX_VECTOR_EF` | `256` | **New in 0.5.0.** Search breadth of the compact graph. Higher is more accurate and slower. Ignored by `hnsw`. |
+
+`DUXX_LEAN_ROWS`, `DUXX_TEXT_TOKENIZER`, `DUXX_VECTOR_INDEX` and `DUXX_VECTOR_EF` are read by the memory store when it opens, so they apply the same way to `duxx-grpc --storage dir:` and to embedded `open_at`. `INFO` reports the settings in effect; see [RESP commands](resp-commands.md#command-info-quit).
 
 ### Authentication and audit
 
@@ -116,7 +120,7 @@ The embedder's dimension is fixed into a persistent store when it's created. Reo
 
 ## Shutdown
 
-`duxx-server` and `duxx-grpc` shut down gracefully only on **SIGINT** (Ctrl+C). The server then stops accepting connections, waits up to the drain window for open ones, and saves the `dir:` indexes. They don't handle **SIGTERM**, which is what `docker stop`, systemd and Kubernetes send by default: the process exits at once, without the drain or the index save, and the next start rebuilds the indexes from the rows. Rows already written are safe either way. Configure your supervisor to send SIGINT; see [Deployment](../operations/deployment.md).
+`duxx-server` and `duxx-grpc` shut down gracefully only on **SIGINT** (Ctrl+C). The server then stops accepting connections, waits up to the drain window for open ones, and saves the `dir:` indexes. They don't handle **SIGTERM**, which is what `docker stop`, systemd and Kubernetes send by default: the process exits at once, without the drain or the index save, and the next start repairs the indexes from the rows. Rows already written are safe either way. Configure your supervisor to send SIGINT; see [Deployment](../operations/deployment.md).
 
 ## Storage specs
 

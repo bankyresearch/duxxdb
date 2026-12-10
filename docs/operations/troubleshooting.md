@@ -3,15 +3,17 @@
 Start with the server log. Run with `RUST_LOG=info` (the default) or
 `RUST_LOG=debug` for more detail; see [Monitoring](monitoring.md#logging).
 The messages below are quoted from the source and, where marked, were
-reproduced with the v0.4.3 release binaries.
+reproduced with the v0.4.3 release binaries. Behaviour that changed in 0.5.0 is noted.
 
 ## Connecting
 
 ### redis-py: `'list' object has no attribute 'get'`
 
 Reproduced with redis-py 8.2 against v0.4.3. redis-py 8 and later default
-to RESP3 and send `HELLO 3` on connect. DuxxDB replies with RESP2, and the
-client fails while reading the handshake. Ask for RESP2:
+to RESP3 and send `HELLO 3` on connect. A 0.4.x server replies with RESP2,
+and the client fails while reading the handshake. A 0.5.0 server answers
+`HELLO 3` with a RESP3 map, so upgrading the server fixes it. Against a
+0.4.x server, ask for RESP2:
 
 ```python
 import redis
@@ -92,7 +94,7 @@ matching `DUXX_MAX_*` setting if the request is legitimate. See
 | `unknown embedder kind: ...` / `bad embedder spec: ...` | `DUXX_EMBEDDER` must be `hash:<dim>`, `openai:<model>` or `cohere:<model>`. |
 | `OPENAI_API_KEY not set` / `COHERE_API_KEY not set` | Set the key in the environment of the server process. |
 | `... must be a positive integer` / `... must be greater than zero` | A `DUXX_MAX_*` value is empty, zero or not a number. |
-| `unknown arg: ...` | The flag does not exist in this build. Check `duxx-server --help`; some flags exist only on master or only in the 0.4.x releases (see [Upgrading](upgrading.md#release-lines-master-and-04x)). |
+| `unknown arg: ...` | The flag does not exist in this build. Check `duxx-server --help`; some flags, such as `--auto-compact-ratio`, are new in 0.5.0 (see [Upgrading](upgrading.md#upgrading-from-04x-to-050)). |
 | Address already in use | Another process holds the port. Pick another `--addr` or `--metrics-addr`. A taken metrics port logs `metrics endpoint stopped` and the RESP server keeps running. |
 | Permission denied on the data directory | The service user cannot write the directory. `chown -R duxxdb:duxxdb /var/lib/duxxdb`; with the systemd sandbox, add extra paths to `ReadWritePaths=`. |
 
@@ -105,17 +107,25 @@ tells you what happened. If `vectors_added` is large or `text_rebuilt=true`,
 the indexes were rebuilt from rows because the previous shutdown did not
 write them out. That happens after a crash, a hard kill, or a `SIGTERM`
 (the current shutdown handler waits for `SIGINT`/Ctrl+C; see
-[Deployment](deployment.md#shutdown-signal)). With a remote embedder, a
-rebuild can also re-embed rows, which takes time and API calls. Stop the
-server with `SIGINT` to keep restarts fast.
+[Deployment](deployment.md#shutdown-signal)). Rows keep their embeddings,
+so a rebuild doesn't call the embedder. Stop the server with `SIGINT` to
+keep restarts fast. Changing `DUXX_VECTOR_INDEX` or `DUXX_TEXT_TOKENIZER`
+also makes the next start fill the affected index from the rows.
 
 ### Results come back from other keys
 
-On master and in v0.4.3, `RECALL <key> <query> <k>` searches all memories
-in the store; the key argument does not filter results. Reproduced with
-v0.4.3: after `REMEMBER alice "blue-shoes"` and `REMEMBER bob "green hat"`,
-`RECALL bob hat 2` returned both. Use separate server instances for data
-that must not mix, or filter by key in your application.
+In 0.4.x, `RECALL <key> <query> <k>` searches all memories in the store;
+the key argument does not filter results. Reproduced with v0.4.3: after
+`REMEMBER alice "blue-shoes"` and `REMEMBER bob "green hat"`,
+`RECALL bob hat 2` returned both. Since 0.5.0 recall is scoped to the key,
+so upgrade the server, or filter by key in your application.
+
+### Recall stopped returning memories from other keys
+
+Since 0.5.0, `RECALL` returns only memories stored under the key you pass.
+Code that stored memories under several keys and recalled them together
+needs to store them under one key, or use `recall_all_keys` in embedded
+Rust. See [Upgrading](upgrading.md#upgrading-from-04x-to-050).
 
 ### Recall quality is poor
 
@@ -134,15 +144,18 @@ data directory and re-ingest.
 ### Deleted data still affects results, or the index keeps growing
 
 Deletes leave tombstones in the indexes until compaction. Watch
-`duxx_resp_memory_tombstone_ratio` and run `COMPACT`, or on master set
+`duxx_resp_memory_tombstone_ratio` and run `COMPACT`, or set
 `--auto-compact-ratio 0.20` (or `DUXX_AUTO_COMPACT_RATIO`) to compact
 automatically.
 
 ### Data gone after restart
 
 The server ran without persistent storage. `DUXX_STORAGE` unset or
-`memory:` keeps everything in RAM, and `DUXX_PHASE7_STORAGE` defaults to
-memory. Set both to `dir:` paths on a persistent volume. In Docker, also
+`memory:` keeps everything in RAM. Set it to a `dir:` path on a persistent
+volume; since 0.5.0 that also persists traces, prompts, datasets, evals,
+replay and cost under `<path>/phase7`. On a 0.4.x server, or with
+`DUXX_PHASE7_STORAGE=memory`, those stay in memory unless
+`DUXX_PHASE7_STORAGE` names a `dir:` path. In Docker, also
 mount a volume at that path.
 
 ### Snapshot fails with `os error 33` on Windows

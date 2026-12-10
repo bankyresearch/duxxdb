@@ -101,10 +101,11 @@ An unknown role name is a startup error.
 
 !!! warning "The tenant field is a label only"
     The optional `tenant` part of a key is recorded in audit events. It does
-    **not** isolate data in this repository. On master, `RECALL` does not
-    filter by the key argument (`recall_raw` in `crates/duxx-memory/src/lib.rs` takes `_key` and
-    does not use it; the v0.4.3 release behaves the same way), so any principal with `read` access can recall every
-    memory in the store. Run separate `duxx-server` instances (separate
+    **not** isolate data in this repository. Since 0.5.0, `RECALL` returns
+    only memories stored under the key it's given, but the key is chosen by
+    the client, so any principal with `read` access can recall any key and
+    therefore every memory in the store. (In 0.4.x, `RECALL` ignored the key
+    altogether.) Run separate `duxx-server` instances (separate
     data directories) for data that must stay apart. Tenant isolation is a
     feature of the managed DuxxDB Cloud service, not of this engine.
 

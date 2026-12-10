@@ -9,16 +9,16 @@ A memory is one piece of text an agent should be able to recall later.
 | Field | Type | Notes |
 |---|---|---|
 | `id` | u64 | Assigned on insert, increasing. Never reused within a store. |
-| `key` | string | A label such as a user or agent id. Stored and returned, but **not** used to filter recall. |
+| `key` | string | A label such as a user or agent id. Recall returns only memories stored under the key you pass. |
 | `text` | string | Indexed for BM25. |
 | `embedding` | f32 × `dim` | Indexed in HNSW. Computed by the server or supplied by you. |
 | `importance` | f32 | Default 1.0. Decays with age (24-hour half-life by default) when choosing what to evict under a row cap. |
 | `created_at_unix_ns` | u128 | Insert time. |
-| `kind`, `tags`, `provenance` | string, list, string | *Master only.* Optional metadata, filterable with `RECALL.FILTER`. |
-| `access_count` | u64 | *Master only.* Incremented when recall returns the row. Not persisted. |
+| `kind`, `tags`, `provenance` | string, list, string | Optional metadata, filterable with `RECALL.FILTER`. New in 0.5.0. |
+| `access_count` | u64 | Incremented when recall returns the row. Not persisted. New in 0.5.0. |
 
-!!! warning "In 0.4.x the key isn't a partition"
-    `RECALL alice ...` can return memories stored under `bob`. On every surface in the 0.4.x releases, recall searches the whole store; `master` scopes recall to the key (unreleased, PR #62). If you need isolation between users or tenants, use separate stores (separate `dir:` paths or servers), or check `key` on the results. Access tokens and roles don't split a store either.
+!!! warning "The key scopes recall; it isn't an access boundary"
+    Since 0.5.0, `RECALL alice ...` returns only memories stored under `alice`, on every surface. In 0.4.x and earlier, recall searched the whole store and could return memories stored under `bob`. Any client with read access can pass any key, and access tokens and roles don't split a store. If users or tenants must not see each other's data, use separate stores (separate `dir:` paths or servers).
 
 ### Deletes and compaction
 
@@ -26,7 +26,7 @@ A memory is one piece of text an agent should be able to recall later.
 
 ### Row cap and eviction
 
-With `set_max_rows(n)` (embedded APIs), each insert beyond `n` evicts the row with the lowest effective importance, `importance × 2^(−age / half_life)`. On `master` the score also rises with recent recalls, so useful memories survive.
+With `set_max_rows(n)` (embedded APIs), each insert beyond `n` evicts the row with the lowest effective importance, `importance × 2^(−age / half_life)`. Since 0.5.0 the score also rises with recent recalls, so useful memories survive.
 
 ## Sessions
 

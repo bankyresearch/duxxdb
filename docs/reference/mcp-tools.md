@@ -9,22 +9,22 @@
 | Transport | stdio, one JSON-RPC message per line. Logs go to stderr. |
 | MCP protocol version | `2024-11-05` |
 | Methods | `initialize`, `tools/list`, `tools/call` |
-| Server info | `name` `duxxdb`, `version`, and on `master` a `duxxProtocol` command-schema version |
+| Server info | `name` `duxxdb`, `version`, and `duxxProtocol`, the DuxxDB command-schema version (`1`; new in 0.5.0) |
 | Capabilities | `tools` (`listChanged: false`) |
 | Storage | In memory only. Everything is lost when the process exits. |
 | Embedder | `DUXX_EMBEDDER` environment variable, default `hash:32`. |
 
 !!! info "Version availability"
-    `forget_by_key` is on `master` only. The 0.4.3 release has the other nine tools.
+    `forget_by_key` is new in 0.5.0. The 0.4.3 release has the other nine tools.
 
 ## Tools
 
 | Tool | Arguments | What it does |
 |---|---|---|
 | `remember` | `key` (string, required), `text` (string, required) | Stores a memory, indexed for hybrid recall. |
-| `recall` | `key` (string, required), `query` (string, required), `k` (integer, 1–100, default 10) | Returns the top-k memories (vector + BM25, RRF-fused). In 0.4.x the key is informational and recall searches all memories; on `master` recall is scoped to the key. |
+| `recall` | `key` (string, required), `query` (string, required), `k` (integer, 1–100, default 10) | Returns the top-k memories stored under `key` (vector + BM25, RRF-fused). Changed in 0.5.0: in 0.4.x the key was ignored and recall searched all memories. |
 | `forget` | `id` (integer, required) | Deletes one memory by the id `remember` returned. |
-| `forget_by_key` | `key` (string, required) | *master only.* Erases every memory under a key and returns the count. |
+| `forget_by_key` | `key` (string, required) | *New in 0.5.0.* Erases every memory under a key and returns the count. |
 | `compact` | none | Rebuilds the index without tombstones and returns how many were reclaimed. |
 | `session_set` | `session_id` (string, required), `value` (string, required) | Stores per-conversation state with a sliding TTL. |
 | `session_get` | `session_id` (string, required) | Returns the state, or null if it's absent or expired. |
@@ -43,7 +43,7 @@ Each line is one JSON-RPC message on stdin:
 {"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"recall","arguments":{"key":"alice","query":"contact preference","k":3}}}
 ```
 
-Each tool returns its result as JSON text inside the standard MCP `content` array. These are the replies from the 0.4.3 binary to the two tool calls above:
+Each tool returns its result as JSON text inside the standard MCP `content` array. These are the replies from the 0.4.3 binary to the two tool calls above; 0.5.0 returns the same shapes:
 
 ```json
 {"jsonrpc":"2.0","id":3,"result":{"content":[{"text":"{\"id\":1}","type":"text"}],"isError":false}}

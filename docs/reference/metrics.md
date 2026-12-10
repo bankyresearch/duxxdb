@@ -27,7 +27,7 @@ curl -s http://127.0.0.1:9100/health
 
 ## Metrics
 
-All metric names start with `duxx_resp_`. They describe the RESP server process. The **Updated** column says when the server actually changes each value, as of `master` and 0.4.3.
+All metric names start with `duxx_resp_`. They describe the RESP server process. The **Updated** column says when the server actually changes each value, as of 0.5.0.
 
 | Metric | Type | Labels | Meaning | Updated |
 |---|---|---|---|---|
@@ -81,4 +81,4 @@ The `Stats` RPC also reports memory count, sessions, dimension and version; see 
 
 ## INFO
 
-On the RESP port, `INFO` returns the server name, version, memory count, session count and embedding dimension. It works on any connection a client can open, so it's a quick check when the metrics endpoint is off.
+On the RESP port, `INFO` returns the server name, version, memory count, session count and embedding dimension, plus how the memory store is laid out in RAM: `lean_rows`, `text_tokenizer`, `vector_index`, `vector_index_bytes` and `row_map_bytes`. The field list is in [RESP commands](resp-commands.md#command-info-quit). It works on any connection a client can open, so it's a quick check when the metrics endpoint is off.

@@ -44,7 +44,7 @@ for hit in stub.Recall(pb.RecallRequest(key="alice", query="contact preference",
     print(hit.id, round(hit.score, 4), hit.text)
 ```
 
-Against a 0.4.3 server this prints `1 0.0164 Prefers email over phone`. A call without the header fails with `UNAUTHENTICATED`. Leave `embedding` empty to have the server embed the text with its configured embedder, or send your own vector of the server's dimension.
+This prints `1 0.0164 Prefers email over phone` (recorded against a 0.4.3 server; 0.5.0 ranks this example the same way). A call without the header fails with `UNAUTHENTICATED`. Leave `embedding` empty to have the server embed the text with its configured embedder, or send your own vector of the server's dimension.
 
 ## Stream changes
 

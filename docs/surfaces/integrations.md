@@ -29,7 +29,7 @@ for hit in client.recall("how long do refunds take", k=3, key="kb"):
 |---|---|
 | `remember(text, key="default")` | `REMEMBER` |
 | `recall(query, k=10, key="default")` | `RECALL`; returns `Recall(id, score, text)` |
-| `forget(memory_id)` | `FORGET` (master only; returns `False` on 0.4.3) |
+| `forget(memory_id)` | `FORGET` (new in the 0.5.0 server; returns `False` against 0.4.x) |
 | `kv_set`, `kv_get`, `kv_del` | `SET`, `GET`, `DEL` (the session store) |
 | `raw` | the underlying redis-py client |
 
@@ -59,11 +59,11 @@ The store embeds on the server, so queries must carry text (`query_str`); vector
 
 ## Limitations
 
-Verified against `duxx-server` 0.4.3 and the source:
+Verified against `duxx-server` 0.4.3 and the 0.5.0 source:
 
-- **Use `?protocol=2`.** The client uses `redis.from_url`, and redis-py 8 otherwise fails its RESP3 handshake.
+- **Use `?protocol=2` with 0.4.x servers.** The client uses `redis.from_url`, and redis-py 8 otherwise fails its RESP3 handshake against a 0.4.x server. A 0.5.0 server answers `HELLO 3`.
 - **`ping()` returns `False` on a healthy server.** redis-py already converts `PONG` to `True`, and the method compares the result with the string `"PONG"`.
-- **`namespace` doesn't isolate data.** It's passed as the memory key, which recall ignores, so a search in one namespace can return documents from another. Use one server per collection if isolation matters.
+- **`namespace` scopes searches but isn't access control.** It's passed as the memory key. Since 0.5.0 recall is scoped to the key, so a search sees only its own namespace. On a 0.4.x server recall ignores the key, and a search in one namespace can return documents from another. Any client can pass any namespace, so use one server per collection if isolation matters.
 - **Chat history and document metadata live in the session store** (LangChain `metadatas`, LlamaIndex node metadata). The session store is in memory with a sliding 30-minute TTL, so history and metadata disappear after 30 idle minutes or a server restart, while the texts themselves stay in memory storage.
 - **LlamaIndex `delete(ref_doc_id)` does nothing.**
 - **No metadata filtering.** LangChain and LlamaIndex filters aren't passed to the server.

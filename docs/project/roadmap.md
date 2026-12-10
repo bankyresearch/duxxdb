@@ -71,34 +71,28 @@ Grouped by the internal phase names used in the legacy roadmap.
   (`DATASET.*`), evals (`EVAL.*`), replays (`REPLAY.*`) and cost ledger
   (`COST.*`), persisted with `--phase7-storage` since v0.2.0.
 
-**0.4.x release line** (not yet on master)
+**Released in 0.4.1 to 0.4.3**
 
 - Lean rows (`DUXX_LEAN_ROWS=1`), faster index repair on open, and the
   Indian-script word tokenizer (`DUXX_TEXT_TOKENIZER=words`).
 
-**On master, not yet released**
+**Released in 0.5.0**
 
+- Recall scoped to the key; `HELLO` with RESP3; trace, prompt, dataset,
+  eval, replay and cost data persisted under `--storage dir:` by default.
 - Idempotent, batch and metadata writes; structured filters in recall;
   keyset pagination; `FORGET` family and automatic compaction;
   usage-reinforced retention; a single protocol version across surfaces;
-  a comparative benchmark harness. See the
-  [Changelog](changelog.md#unreleased-master).
+  a comparative benchmark harness.
+- A compact vector index (`DUXX_VECTOR_INDEX=compact`) and a packed lean
+  row map. See the [Changelog](changelog.md#v050-2026-12-10).
 
-## Proposed (open pull requests)
+## Proposed
 
-These are open pull requests at the time of writing. They may change or
-not be merged.
-
-- Enforce the key argument in recall, follow the client's `HELLO`
-  protocol version, and persist lifecycle data by default (PR 62). This
-  would address the key-filtering and RESP3 issues described in
-  [Troubleshooting](../operations/troubleshooting.md).
-- A local embedder (multilingual-e5-small) and a cross-encoder re-ranker
-  built on Candle (PR 64).
-- Ranking for web-search workloads: title and URL fields, per-row priors
-  and a recall timeout, on the 0.4.x line (PR 68).
-- A compact vector index and packed lean rows on the 0.4.x line (PR 69).
-- Licensing and trademark documentation updates (PR 70).
+There are no open feature proposals at the time of the 0.5.0 release.
+Two earlier proposals were closed without being merged: a local embedder
+(multilingual-e5-small) with a cross-encoder re-ranker built on Candle
+(PR 64), and ranking fields for web-search workloads (PR 68).
 
 ## Planned
 
@@ -116,8 +110,6 @@ Tracked in the legacy roadmap, not scheduled:
 
 Known gaps in the current code, not yet scheduled:
 
-- The master and 0.4.x lines have diverged and need to be brought back
-  together in one release.
 - Several per-command metrics are registered but never incremented (see
   [Monitoring](../operations/monitoring.md#metrics)).
 - The shutdown handler waits for `SIGINT`, while the packaged service

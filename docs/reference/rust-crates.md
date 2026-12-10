@@ -49,7 +49,8 @@ Most embedded use goes through `duxx_memory`.
 | `MemoryStore::with_storage(dim, capacity, storage)` | Rows in any `Arc<dyn Storage>`, for example `RedbStorage`. Indexes are rebuilt from rows on open. |
 | `MemoryStore::open_at(dim, capacity, dir)` | Fully persistent directory: rows, BM25 index and HNSW dump. |
 | `remember(key, text, embedding) -> Result<u64>` | `embedding.len()` must equal `dim()`. |
-| `recall(key, query_text, query_vec, k) -> Result<Vec<MemoryHit>>` | Hybrid recall, best first. In 0.4.x the key doesn't filter results; on `master` it does, and `recall_all_keys` searches across keys. |
+| `recall(key, query_text, query_vec, k) -> Result<Vec<MemoryHit>>` | Hybrid recall over the rows stored under `key`, best first. Changed in 0.5.0: in 0.4.x the key didn't filter results. |
+| `recall_all_keys(query_text, query_vec, k) -> Result<Vec<MemoryHit>>` | Hybrid recall across every key. New in 0.5.0. |
 | `forget(id) -> bool` | Tombstones one row. |
 | `compact() -> Result<usize>` | Rebuilds the indexes without tombstones. |
 | `set_max_rows(Option<usize>)`, `set_eviction_half_life(Duration)` | Soft row cap with importance-decay eviction. |
@@ -58,8 +59,10 @@ Most embedded use goes through `duxx_memory`.
 
 `MemoryHit` has `memory: Memory` and `score: f32`. `Memory` has `id`, `key`, `text`, `embedding` and `importance`, among others.
 
-!!! info "Unreleased (on master)"
-    `remember_with(key, text, embedding, MemoryMeta)` (importance, kind, tags, provenance), idempotent remember, structured recall filters, batch insert, `scan`, `forget_by_key`, `forget_older_than`, retention and usage reinforcement are on `master` only.
+!!! info "New in 0.5.0"
+    `remember_with(key, text, embedding, MemoryMeta)` (importance, kind, tags, provenance), idempotent remember, structured recall filters, batch insert, `scan`, `forget_by_key`, `forget_older_than`, retention and usage reinforcement. See [Memory](../primitives/memory.md).
+
+`with_storage` and `open_at` read `DUXX_LEAN_ROWS`, `DUXX_VECTOR_INDEX` and `DUXX_TEXT_TOKENIZER` when they open the store (`with_storage_opts` and `open_at_opts` take lean rows as an argument instead); see [Server configuration](server-config.md#network-storage-and-embedder). `is_lean()`, `vector_index_kind()`, `text_tokenizer()` and `index_memory_bytes()` report what's in effect.
 
 ### ToolCache and SessionStore
 
@@ -75,7 +78,7 @@ Most embedded use goes through `duxx_memory`.
 
 ```toml
 [dependencies]
-duxx-memory = { git = "https://github.com/bankyresearch/duxxdb", tag = "v0.4.3" }
+duxx-memory = { git = "https://github.com/bankyresearch/duxxdb", tag = "v0.5.0" }
 ```
 
-Pin a tag. The 0.4.x releases are cut from the `release/0.4.x` branch, and `master` carries unreleased changes; see [Changelog](../project/changelog.md).
+Pin a tag. `master` may carry changes made after the latest release; see [Changelog](../project/changelog.md).

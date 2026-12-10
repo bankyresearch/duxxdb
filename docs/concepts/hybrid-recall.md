@@ -29,28 +29,46 @@ Scores are only meaningful for ordering hits within one result. They aren't simi
 | Setting | Value | Where it comes from |
 |---|---|---|
 | RRF constant | 60 | Fixed (`DEFAULT_RRF_K` in `duxx-query`). |
-| Candidates per search | `max(3 × k, 32)` | Fixed. Each search returns this many before fusion. |
+| Candidates per search | `max(3 × k, 32)`; `max(8 × k, 128)` with a filter | Fixed. Each search returns this many before fusion. |
 | `k` (results returned) | 10 by default | Per call. MCP caps it at 100. |
+| Vector index | `hnsw_rs` graph | `DUXX_VECTOR_INDEX=compact` selects the compact graph for persistent stores. See [Vector index](#vector-index). |
 | HNSW `M` (links per node) | 16 | Fixed at build time. |
 | HNSW `ef_construction` | 200 | Fixed at build time. |
-| HNSW `ef_search` | 64 | Fixed at build time. |
+| HNSW `ef_search` | 64 (`hnsw_rs`); 256 (compact) | Fixed for `hnsw_rs`. `DUXX_VECTOR_EF` sets it for the compact graph. |
 | Vector distance | cosine | Fixed. |
-| BM25 tokenizer | tantivy default (split on non-alphanumerics, lowercase, drop words ≥ 40 bytes) | On the 0.4.x releases from 0.4.3, `DUXX_TEXT_TOKENIZER=words` keeps Indian-script combining marks and words up to 100 bytes. |
+| BM25 tokenizer | tantivy default (split on non-alphanumerics, lowercase, drop words ≥ 40 bytes) | `DUXX_TEXT_TOKENIZER=words` keeps Indian-script combining marks and words up to 100 bytes. |
 
 None of the fusion settings can be changed at runtime. If you need a different balance, for example vector-only ranking, run your own search on the embeddings you store.
 
-!!! info "`DUXX_TEXT_TOKENIZER` is on the 0.4.x line only"
-    The `words` tokenizer shipped in 0.4.3 from the `release/0.4.x` branch and isn't on `master`. Changing the tokenizer on an existing `dir:` store recreates the text index empty, and it's refilled from the rows when the store opens.
+!!! info "Changing `DUXX_TEXT_TOKENIZER`"
+    The `words` tokenizer was added in 0.4.3. Changing the tokenizer on an existing `dir:` store recreates the text index empty, and it's refilled from the rows when the store opens. `INFO` reports the tokenizer in use as `text_tokenizer` (`default` or `duxx_words`).
+
+## Vector index
+
+DuxxDB has two HNSW implementations. Both search by cosine similarity with the same graph descent.
+
+| | `hnsw_rs` (default) | Compact (`DUXX_VECTOR_INDEX=compact`) |
+|---|---|---|
+| Vector storage | `f32` | `dim` signed bytes plus one `f32` scale per vector, after normalising to unit length |
+| Graph links | One heap object per point, neighbours allocated separately | Layer-0 neighbours in one flat `u32` array (32 slots per point); upper layers in a map |
+| Memory per 128-d point | about 2.5 KB of graph on top of the vector | about 270 bytes, vector included |
+| Capacity | Fixed when the graph is created (100,000 for the servers) | Grows as needed |
+| Search breadth (`ef`) | 64 | 256, or `DUXX_VECTOR_EF` |
+| On disk | `duxx_hnsw.hnsw.graph`, `duxx_hnsw.hnsw.data` and `duxx_hnsw.meta.json` | One file, `duxx_compact.chn` |
+
+The compact graph keeps the query in `f32` and scores it against the stored bytes, so the ranking stays close to exact `f32` cosine. Quantisation still costs some accuracy. On a sample of 25,000 128-d vectors, recall@10 against exact cosine was 0.81 at `ef` 64, 0.93 at 256 and 0.98 at 1024. Higher `ef` costs more time per search.
+
+`DUXX_VECTOR_INDEX` is read when a store is opened with persistent storage: `--storage dir:` or `redb:` on the servers, `open_at` in the embedded APIs. In-memory stores always use `hnsw_rs`. Both kinds keep their files in the `hnsw` directory of a `dir:` store. Switching kinds leaves the other kind's files in place. If the chosen kind has no files yet, its index starts empty and is filled from the row store as the store opens; if it has older files, they're loaded and only the missing rows are added. `INFO` reports `vector_index` (`hnsw` or `compact`) and, for the compact graph, `vector_index_bytes`. New in 0.5.0.
 
 ## Things to know
 
-- **The key doesn't filter in 0.4.x.** `RECALL alice ...` searches every memory, including other keys'. On `master` (unreleased) recall is scoped to the key. Keep tenants apart by running separate stores or servers. See [Memory](../primitives/memory.md).
-- **Query text is parsed as a tantivy query.** Words are OR-ed together. Syntax such as `AND`, `-word`, `"phrases"` and `field:value` is interpreted. If the text doesn't parse (an unbalanced quote, for example), the keyword search returns nothing and the results come from vector search alone, without an error.
+- **Recall is scoped to the key.** `RECALL alice ...` searches only memories stored under `alice`. A key with few memories isn't crowded out by larger keys. Changed in 0.5.0: in 0.4.x and earlier, recall searched every key. See [Memory](../primitives/memory.md#keys-and-isolation).
+- **Query text is parsed as a tantivy query.** Words are OR-ed together. Syntax such as `AND`, `-word`, `"phrases"` and `field:value` is interpreted. If the text doesn't parse (an unbalanced quote, or a colon that reads as a field name), the keyword search uses the query's plain words instead. Before 0.4.3 it returned nothing.
 - **The embedder sets the quality ceiling.** With the `hash` embedder the "vector" side is also just word overlap, so recall is effectively keyword-only. Use a real model for semantic recall; see [Embeddings](embeddings.md).
 - **Deletes leave tombstones.** `forget` and eviction mark rows deleted, but HNSW nodes stay in the graph until `COMPACT`, and a high tombstone ratio degrades recall. By default the store compacts automatically when tombstones exceed 20% of live rows.
-- **Recall reinforces memories (master only).** On `master`, each recall increments the `access_count` of the rows it returns, which helps frequently used memories survive cap eviction. Turn it off with `set_reinforce_on_recall(False)`.
+- **Recall reinforces memories.** Each recall increments the `access_count` of the rows it returns, which helps frequently used memories survive cap eviction. Turn it off with `set_reinforce_on_recall(False)`.
 
-## Filtered recall (master only)
+## Filtered recall
 
 `RECALL.FILTER` on RESP, and the `kind` / `tags_any` / `within_secs` arguments elsewhere, filter candidates by metadata **before** fusion, so you still get up to `k` matching results. See [RESP commands](../reference/resp-commands.md#recallfilter).
 

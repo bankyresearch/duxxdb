@@ -1,9 +1,10 @@
 # Backup and restore
 
 DuxxDB keeps everything for a `dir:` store in one directory: the redb row
-file, the tantivy text index, the HNSW vector dump and, if you set
-`--phase7-storage dir:<path>` inside it, the trace, prompt, dataset, eval,
-replay and cost tables. Two tools work on that directory:
+file, the tantivy text index, the vector index files and the trace, prompt, dataset, eval, replay and
+cost tables in its `phase7` subdirectory. Since 0.5.0 `duxx-server` puts
+them there by default; with 0.4.x, or a `--phase7-storage` path outside
+the directory, they live wherever that flag points. Two tools work on that directory:
 
 - `duxx-snapshot` makes a verified, checksummed copy and restores it.
 - `duxx-export` writes all memories to an Apache Parquet file for
@@ -175,8 +176,9 @@ too long, take a block-level volume snapshot during a short stop, then run
 `duxx-snapshot create` from the mounted volume copy while the server is
 already back up.
 
-Phase 7 data is included automatically when `DUXX_PHASE7_STORAGE` points
-inside the main data directory, as in the packaged configuration
+Phase 7 data is included automatically when it lives inside the main
+data directory: the 0.5.0 default with `--storage dir:`, or a
+`DUXX_PHASE7_STORAGE` inside it, as in the packaged configuration
 (`dir:/var/lib/duxxdb/phase7`). If you put it elsewhere, snapshot that
 directory as well.
 
