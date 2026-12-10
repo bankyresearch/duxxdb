@@ -98,7 +98,7 @@ spec:
       terminationGracePeriodSeconds: 45  # > --drain-secs in args
       containers:
         - name: duxxdb
-          image: ghcr.io/bankyresearch/duxxdb:v0.2.2
+          image: ghcr.io/bankyresearch/duxxdb:v0.5.0
           imagePullPolicy: IfNotPresent
           args:
             - --addr
