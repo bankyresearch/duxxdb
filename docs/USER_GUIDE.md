@@ -1,3 +1,5 @@
+> **These docs have moved.** The maintained documentation is at [duxxdb.readthedocs.io](https://duxxdb.readthedocs.io/en/latest/surfaces/). This file is kept for reference and may be out of date.
+
 # DuxxDB — User Guide
 
 Practical recipes for using DuxxDB through each of its 6 integration
