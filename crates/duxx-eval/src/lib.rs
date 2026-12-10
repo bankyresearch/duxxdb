@@ -918,6 +918,20 @@ impl EvalRegistry {
                     }
                 }
             }
+            drop(id_to_key);
+
+            // The HNSW search is approximate and can miss exact duplicates
+            // of the query vector, so failures with the seed's exact text
+            // join its cluster directly.
+            for other in &failures {
+                if other.output_text == seed.output_text && visited.insert(other.row_id.clone()) {
+                    cluster_members.push(FailureClusterMember {
+                        row_id: other.row_id.clone(),
+                        score: other.score,
+                        similarity: 1.0,
+                    });
+                }
+            }
 
             let mean =
                 cluster_members.iter().map(|m| m.score).sum::<f32>() / cluster_members.len() as f32;

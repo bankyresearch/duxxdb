@@ -863,6 +863,21 @@ impl CostLedger {
                     visited.insert(other_id);
                 }
             }
+            drop(id_to_entry);
+
+            // The HNSW search is approximate and can miss exact duplicates
+            // of the query vector, so entries with the seed's exact input
+            // join its cluster directly.
+            for other in &candidates {
+                if other.input_text == seed.input_text && visited.insert(other.id.clone()) {
+                    total += other.cost_usd;
+                    members.push(ExpenseClusterMember {
+                        entry_id: other.id.clone(),
+                        cost_usd: other.cost_usd,
+                        similarity: 1.0,
+                    });
+                }
+            }
             clusters.push(ExpenseCluster {
                 representative_entry_id: seed.id.clone(),
                 representative_input: seed.input_text.clone(),
