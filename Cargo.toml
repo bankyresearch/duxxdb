@@ -38,6 +38,7 @@ authors = ["Bankatesh Choudhary <research@ichancellors.com>", "DuxxDB Contributo
 license = "Apache-2.0"
 repository = "https://github.com/bankyresearch/duxxdb"
 homepage = "https://github.com/bankyresearch/duxxdb"
+documentation = "https://duxxdb.readthedocs.io/"
 readme = "README.md"
 
 [workspace.dependencies]

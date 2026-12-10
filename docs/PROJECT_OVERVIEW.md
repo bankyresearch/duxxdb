@@ -1,3 +1,5 @@
+> **These docs have moved.** The maintained documentation is at [duxxdb.readthedocs.io](https://duxxdb.readthedocs.io/en/latest/). This file is kept for reference and may be out of date.
+
 # DuxxDB — Project Overview
 
 > The database built for AI agents. Embedded + server, hybrid (vector +

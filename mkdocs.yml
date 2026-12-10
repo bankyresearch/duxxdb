@@ -1,0 +1,161 @@
+site_name: DuxxDB
+site_description: The agent-native retrieval and state engine — hybrid recall, agent primitives, and six access surfaces from one Rust codebase.
+site_url: https://duxxdb.readthedocs.io/
+repo_url: https://github.com/bankyresearch/duxxdb
+repo_name: bankyresearch/duxxdb
+edit_uri: edit/master/docs/
+copyright: Copyright &copy; DuxxDB Contributors — Apache-2.0
+
+docs_dir: docs
+
+exclude_docs: |
+  /ARCHITECTURE.md
+  /BENCHMARKS.md
+  /DRAGONFLY_COMPARISON.md
+  /DUXX_STACK_INTEGRATION.md
+  /FAQ.md
+  /INSTALLATION.md
+  /INTEGRATION_GUIDE.md
+  /MIGRATION_v0_1_to_v0_2.md
+  /PHASE_2_3_PLAN.md
+  /PROJECT_OVERVIEW.md
+  /ROADMAP.md
+  /SETUP.md
+  /UAT_GUIDE.md
+  /USER_GUIDE.md
+  /V0_2_0_PLAN.md
+
+theme:
+  name: material
+  features:
+    - navigation.tabs
+    - navigation.sections
+    - navigation.top
+    - navigation.indexes
+    - navigation.footer
+    - search.suggest
+    - search.highlight
+    - content.code.copy
+    - content.code.annotate
+    - content.tabs.link
+    - toc.follow
+  palette:
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      primary: indigo
+      accent: deep orange
+      toggle:
+        icon: material/brightness-7
+        name: Switch to dark mode
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      primary: indigo
+      accent: deep orange
+      toggle:
+        icon: material/brightness-4
+        name: Switch to light mode
+  icon:
+    repo: fontawesome/brands/github
+
+plugins:
+  - search
+
+markdown_extensions:
+  - abbr
+  - admonition
+  - attr_list
+  - def_list
+  - footnotes
+  - md_in_html
+  - tables
+  - toc:
+      permalink: true
+  - pymdownx.details
+  - pymdownx.highlight:
+      anchor_linenums: true
+  - pymdownx.inlinehilite
+  - pymdownx.snippets
+  - pymdownx.superfences:
+      custom_fences:
+        - name: mermaid
+          class: mermaid
+          format: !!python/name:pymdownx.superfences.fence_code_format
+  - pymdownx.tabbed:
+      alternate_style: true
+  - pymdownx.tasklist:
+      custom_checkbox: true
+
+extra:
+  social:
+    - icon: fontawesome/brands/github
+      link: https://github.com/bankyresearch/duxxdb
+    - icon: fontawesome/brands/python
+      link: https://pypi.org/project/duxxdb/
+
+validation:
+  nav:
+    omitted_files: warn
+    not_found: warn
+  links:
+    not_found: warn
+    unrecognized_links: warn
+    anchors: warn
+
+nav:
+  - Home:
+      - Overview: index.md
+      - Installation: getting-started/installation.md
+      - Quickstart: getting-started/quickstart.md
+      - The Duxx Stack: getting-started/duxx-stack.md
+  - Concepts:
+      - Architecture: concepts/architecture.md
+      - Data model: concepts/data-model.md
+      - Embeddings: concepts/embeddings.md
+      - Hybrid recall and ranking: concepts/hybrid-recall.md
+      - Persistence and snapshots: concepts/persistence.md
+  - Agent primitives:
+      - primitives/index.md
+      - Memory: primitives/memory.md
+      - Tool cache: primitives/tool-cache.md
+      - Sessions: primitives/sessions.md
+      - Traces: primitives/traces.md
+      - Prompts: primitives/prompts.md
+      - Datasets: primitives/datasets.md
+      - Evaluation: primitives/eval.md
+      - Replay: primitives/replay.md
+      - Cost: primitives/cost.md
+      - Change streams (pub/sub): primitives/pubsub.md
+      - Documents: primitives/documents.md
+  - Access surfaces:
+      - surfaces/index.md
+      - Embedded Rust: surfaces/rust.md
+      - Python: surfaces/python.md
+      - Node.js / TypeScript: surfaces/node.md
+      - RESP (Redis protocol): surfaces/resp.md
+      - gRPC: surfaces/grpc.md
+      - MCP: surfaces/mcp.md
+      - LangChain and LlamaIndex: surfaces/integrations.md
+  - Reference:
+      - RESP commands: reference/resp-commands.md
+      - Server configuration: reference/server-config.md
+      - Command-line tools: reference/cli-tools.md
+      - gRPC API: reference/grpc-api.md
+      - MCP tools: reference/mcp-tools.md
+      - Python API: reference/python-api.md
+      - Node.js API: reference/node-api.md
+      - Rust crates: reference/rust-crates.md
+      - Metrics and health: reference/metrics.md
+  - Operations:
+      - Deployment: operations/deployment.md
+      - Monitoring: operations/monitoring.md
+      - Backup and restore: operations/backup-restore.md
+      - Upgrading: operations/upgrading.md
+      - Troubleshooting: operations/troubleshooting.md
+      - Security: operations/security.md
+  - Benchmarks: benchmarks/index.md
+  - Project:
+      - FAQ: project/faq.md
+      - Changelog and versioning: project/changelog.md
+      - Roadmap: project/roadmap.md
+      - Contributing: project/contributing.md
+      - Licensing: project/licensing.md
