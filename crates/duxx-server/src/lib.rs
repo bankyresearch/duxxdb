@@ -721,11 +721,19 @@ impl Server {
                             self.dispatch_with_auth_state(v, state.is_subscribed(), &mut auth);
                         match action {
                             Response::Reply(value) => {
-                                value.write_to(&mut out);
+                                if auth.resp3() {
+                                    value.write_resp3(&mut out);
+                                } else {
+                                    value.write_to(&mut out);
+                                }
                                 socket.write_all(&out).await?;
                             }
                             Response::CloseAfter(value) => {
-                                value.write_to(&mut out);
+                                if auth.resp3() {
+                                    value.write_resp3(&mut out);
+                                } else {
+                                    value.write_to(&mut out);
+                                }
                                 socket.write_all(&out).await?;
                                 socket.shutdown().await.ok();
                                 return Ok(());
@@ -912,6 +920,8 @@ impl Server {
             Some(e) if e.starts_with("ERR unknown command") => "(unknown)",
             Some(e) if e.starts_with("NOAUTH") => "(unauthenticated)",
             Some(e) if e.starts_with("NOPERM") => "(denied)",
+            // Rejected before the name is checked, so it may be anything.
+            Some(e) if e.starts_with("ERR can't execute") => "(invalid)",
             _ if command.is_empty() => "(invalid)",
             _ => command,
         };
@@ -1146,9 +1156,10 @@ impl Server {
 
     /// `HELLO [protover [AUTH user token] [SETNAME name]]`.
     ///
-    /// Clients that ask for protocol 3 expect the reply as a map (redis-py 6+
-    /// does by default). All other replies are RESP2 types, which RESP3 clients
-    /// accept. Pub/sub still uses RESP2 message frames.
+    /// Clients that ask for protocol 3 expect the reply as a map (redis-py 8
+    /// does by default). After `HELLO 3` the connection's nulls are sent as
+    /// RESP3 nulls (`_`); all other replies are RESP2 types, which RESP3
+    /// clients accept. Pub/sub still uses RESP2 message frames.
     fn cmd_hello(&self, args: &[RespValue], auth: &mut security::AuthState) -> Response {
         let proto = match args.get(1) {
             None => 2,
@@ -1187,6 +1198,9 @@ impl Server {
             (RespValue::bulk("role"), RespValue::bulk("master")),
             (RespValue::bulk("modules"), RespValue::Array(vec![])),
         ];
+        if args.get(1).is_some() {
+            auth.set_resp3(proto == 3);
+        }
         Response::Reply(if proto == 3 {
             RespValue::Map(fields)
         } else {
@@ -3867,6 +3881,57 @@ mod tests {
             !text.contains("NO.SUCH.COMMAND"),
             "unknown names must not become labels"
         );
+
+        // A subscribed connection's rejected command is not a label either.
+        let mut authed = true;
+        s.dispatch_with_auth(cmd(&["SUBSCRIBED.JUNK"]), true, &mut authed);
+        assert_eq!(m.commands_total.with_label_values(&["(invalid)"]).get(), 1);
+    }
+
+    /// After `HELLO 3`, a nil reply is a RESP3 null that redis-py 8 can read.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn resp3_connection_gets_resp3_nulls() {
+        let server = Server::new();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = format!("{}", listener.local_addr().unwrap());
+        drop(listener);
+        {
+            let s = server.clone();
+            let a = addr.clone();
+            tokio::spawn(async move {
+                let _ = s
+                    .serve_with_shutdown(
+                        &a,
+                        tokio::time::sleep(std::time::Duration::from_secs(10)),
+                        std::time::Duration::from_secs(1),
+                    )
+                    .await;
+            });
+        }
+        let mut conn = None;
+        for _ in 0..100 {
+            if let Ok(c) = tokio::net::TcpStream::connect(&addr).await {
+                conn = Some(c);
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        let mut conn = conn.expect("server did not start");
+        async fn roundtrip(conn: &mut tokio::net::TcpStream, req: &[u8]) -> Vec<u8> {
+            let mut buf = vec![0u8; 4096];
+            conn.write_all(req).await.unwrap();
+            let n = tokio::time::timeout(std::time::Duration::from_secs(5), conn.read(&mut buf))
+                .await
+                .expect("no reply")
+                .unwrap();
+            buf.truncate(n);
+            buf
+        }
+        let nil: &[u8] = b"*2\r\n$15\r\nCOST.GET_BUDGET\r\n$4\r\nacme\r\n";
+        assert_eq!(roundtrip(&mut conn, nil).await, b"$-1\r\n");
+        let hello = roundtrip(&mut conn, b"*2\r\n$5\r\nHELLO\r\n$1\r\n3\r\n").await;
+        assert!(hello.starts_with(b"%"));
+        assert_eq!(roundtrip(&mut conn, nil).await, b"_\r\n");
     }
 
     #[test]
@@ -4813,32 +4878,16 @@ mod tests {
             panic!("server did not start");
         };
         let mut sub = connect().await;
-        sub.write_all(
-            b"*2
-$10
-PSUBSCRIBE
-$1
-*
-",
-        )
-        .await
-        .unwrap();
+        sub.write_all(b"*2\r\n$10\r\nPSUBSCRIBE\r\n$1\r\n*\r\n")
+            .await
+            .unwrap();
         let mut buf = vec![0u8; 4096];
         let n = sub.read(&mut buf).await.unwrap();
         assert!(String::from_utf8_lossy(&buf[..n]).contains("psubscribe"));
 
         let mut writer = connect().await;
         writer
-            .write_all(
-                b"*3
-$10
-PROMPT.PUT
-$8
-greeting
-$5
-hello
-",
-            )
+            .write_all(b"*3\r\n$10\r\nPROMPT.PUT\r\n$8\r\ngreeting\r\n$5\r\nhello\r\n")
             .await
             .unwrap();
         let n = writer.read(&mut buf).await.unwrap();
