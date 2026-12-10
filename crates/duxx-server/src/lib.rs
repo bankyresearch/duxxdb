@@ -882,6 +882,61 @@ impl Server {
         subscribed: bool,
         auth: &mut security::AuthState,
     ) -> Response {
+        if self.metrics.is_none() {
+            return self.dispatch_checked(value, subscribed, auth);
+        }
+        let command = command_name(&value).unwrap_or_default();
+        let started = std::time::Instant::now();
+        let response = self.dispatch_checked(value, subscribed, auth);
+        self.record_command(&command, &response, started.elapsed());
+        response
+    }
+
+    /// Count one command in the Prometheus metrics: `duxx_resp_commands_total`
+    /// and `duxx_resp_command_duration_seconds` by command, errors, and the
+    /// REMEMBER / RECALL totals. The `cmd` label is the command name only
+    /// for commands the server ran; unknown, unauthenticated and denied
+    /// commands share fixed labels, so clients cannot create unbounded series.
+    fn record_command(&self, command: &str, response: &Response, elapsed: std::time::Duration) {
+        let Some(m) = &self.metrics else {
+            return;
+        };
+        let error = match response {
+            Response::Reply(RespValue::Error(e)) | Response::CloseAfter(RespValue::Error(e)) => {
+                Some(e.as_str())
+            }
+            _ => None,
+        };
+        let label = match error {
+            Some(e) if e.starts_with("ERR unknown command") => "(unknown)",
+            Some(e) if e.starts_with("NOAUTH") => "(unauthenticated)",
+            Some(e) if e.starts_with("NOPERM") => "(denied)",
+            _ if command.is_empty() => "(invalid)",
+            _ => command,
+        };
+        m.commands_total.with_label_values(&[label]).inc();
+        m.command_duration
+            .with_label_values(&[label])
+            .observe(elapsed.as_secs_f64());
+        if error.is_some() {
+            m.errors_total.with_label_values(&["command"]).inc();
+            return;
+        }
+        match command {
+            "REMEMBER" | "REMEMBER.IDEM" | "REMEMBER.META" | "REMEMBER.BATCH" => {
+                m.remembers_total.inc()
+            }
+            "RECALL" | "RECALL.FILTER" => m.recalls_total.inc(),
+            _ => {}
+        }
+    }
+
+    fn dispatch_checked(
+        &self,
+        value: RespValue,
+        subscribed: bool,
+        auth: &mut security::AuthState,
+    ) -> Response {
         let command = command_name(&value).unwrap_or_default();
 
         // Authentication gate: when a catalog is configured, only
@@ -3756,6 +3811,42 @@ mod tests {
             | Response::PSubscribe { ack: v, .. }
             | Response::PUnsubscribe { ack: v, .. } => v,
         }
+    }
+
+    #[test]
+    fn metrics_count_commands_latency_remembers_and_recalls() {
+        use prometheus::Encoder;
+        let m = metrics::Metrics::new();
+        let s = Server::new().with_metrics(m.clone());
+        let cmd =
+            |parts: &[&str]| RespValue::Array(parts.iter().map(|p| RespValue::bulk(*p)).collect());
+        s.dispatch(cmd(&["PING"]));
+        s.dispatch(cmd(&["REMEMBER", "alice", "lost my wallet"]));
+        s.dispatch(cmd(&["RECALL", "alice", "wallet", "3"]));
+        s.dispatch(cmd(&["NO.SUCH.COMMAND"]));
+        assert_eq!(m.commands_total.with_label_values(&["PING"]).get(), 1);
+        assert_eq!(m.commands_total.with_label_values(&["REMEMBER"]).get(), 1);
+        assert_eq!(m.commands_total.with_label_values(&["RECALL"]).get(), 1);
+        assert_eq!(m.commands_total.with_label_values(&["(unknown)"]).get(), 1);
+        assert_eq!(m.remembers_total.get(), 1);
+        assert_eq!(m.recalls_total.get(), 1);
+        assert_eq!(m.errors_total.with_label_values(&["command"]).get(), 1);
+        assert_eq!(
+            m.command_duration
+                .with_label_values(&["RECALL"])
+                .get_sample_count(),
+            1
+        );
+        let mut buf = Vec::new();
+        prometheus::TextEncoder::new()
+            .encode(&m.registry.gather(), &mut buf)
+            .unwrap();
+        let text = String::from_utf8(buf).unwrap();
+        assert!(text.contains("duxx_resp_commands_total{cmd=\"REMEMBER\"} 1"));
+        assert!(
+            !text.contains("NO.SUCH.COMMAND"),
+            "unknown names must not become labels"
+        );
     }
 
     #[test]
