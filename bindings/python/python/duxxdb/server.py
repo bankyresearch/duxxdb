@@ -295,16 +295,28 @@ class ReplayRun:
     outputs: Any = None
     replay_trace_id: str | None = None
     metadata: Any = None
-    started_at_unix_ns: int = 0
+    created_at_unix_ns: int = 0
     completed_at_unix_ns: int | None = None
+
+    @property
+    def started_at_unix_ns(self) -> int:
+        """Old name for :attr:`created_at_unix_ns` (always 0 before 0.5.1)."""
+        return self.created_at_unix_ns
 
 
 @dataclass
 class ReplayDiff:
     source_trace_id: str
     replay_run_id: str
-    per_step: list[Any] = field(default_factory=list)
+    #: One dict per invocation: ``idx``, ``kind``, ``original_output``,
+    #: ``replay_output`` and ``differs``.
+    invocation_diffs: list[Any] = field(default_factory=list)
     differing_count: int = 0
+
+    @property
+    def per_step(self) -> list[Any]:
+        """Old name for :attr:`invocation_diffs` (always empty before 0.5.1)."""
+        return self.invocation_diffs
 
 
 @dataclass
@@ -327,10 +339,21 @@ class CostEntry:
 @dataclass
 class CostBucket:
     key: str
-    cost_usd: float = 0.0
+    count: int = 0
     tokens_in: int = 0
     tokens_out: int = 0
-    entries: int = 0
+    total_usd: float = 0.0
+    mean_usd: float = 0.0
+
+    @property
+    def cost_usd(self) -> float:
+        """Old name for :attr:`total_usd` (always 0 before 0.5.1)."""
+        return self.total_usd
+
+    @property
+    def entries(self) -> int:
+        """Old name for :attr:`count` (always 0 before 0.5.1)."""
+        return self.count
 
 
 @dataclass
@@ -350,15 +373,32 @@ class CostAlert:
     spent_usd: float = 0.0
     budget_usd: float = 0.0
     period: Any = None
-    raised_at_unix_ns: int = 0
+    #: ``spent_usd / budget_usd``.
+    utilization: float = 0.0
 
 
 @dataclass
 class CostCluster:
-    representative_id: str
-    representative_text: str
+    representative_entry_id: str
+    representative_input: str
+    total_usd: float = 0.0
+    #: One dict per member: ``entry_id``, ``cost_usd`` and ``similarity``.
     members: list[Any] = field(default_factory=list)
-    total_cost_usd: float = 0.0
+
+    @property
+    def representative_id(self) -> str:
+        """Old name for :attr:`representative_entry_id`."""
+        return self.representative_entry_id
+
+    @property
+    def representative_text(self) -> str:
+        """Old name for :attr:`representative_input`."""
+        return self.representative_input
+
+    @property
+    def total_cost_usd(self) -> float:
+        """Old name for :attr:`total_usd`."""
+        return self.total_usd
 
 
 # ----------------------------------------------------------------- namespaces

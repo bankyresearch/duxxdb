@@ -55,7 +55,12 @@ class DuxxDBClient:
 
     # ----- health --------------------------------------------------------
     def ping(self) -> bool:
-        return self._r.execute_command("PING") == "PONG"
+        """``True`` if the server answers ``PING``.
+
+        redis-py's ``PING`` callback already turns the ``PONG`` reply into
+        ``True``, so the result is not compared with the string ``"PONG"``.
+        """
+        return bool(self._r.ping())
 
     # ----- memory (hybrid: vector + BM25 + RRF, embedded server-side) ----
     def remember(self, text: str, *, key: str = "default") -> int:

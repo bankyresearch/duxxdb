@@ -13,3 +13,8 @@ thiserror.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 uuid.workspace = true
+tokio = { workspace = true, optional = true }
+
+[features]
+# `duxx_core::signal`: wait for a process shutdown request (servers only).
+signal = ["dep:tokio"]

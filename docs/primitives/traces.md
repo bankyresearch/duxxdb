@@ -86,7 +86,7 @@ Search filters, all optional: `name_prefix`, `since` and `until`
     import time
     from duxxdb.server import ServerClient
 
-    client = ServerClient(url="redis://localhost:6379?protocol=2")
+    client = ServerClient(url="redis://localhost:6379")
     client.trace.record("turn-1", "s-root", "agent.run",
                         thread_id="conv-42", kind="server")
     client.trace.record("turn-1", "s-llm", "llm.call", parent_span_id="s-root",
@@ -97,10 +97,10 @@ Search filters, all optional: `name_prefix`, `since` and `until`
     errors = client.trace.search({"name_prefix": "llm.", "status": "error", "limit": 50})
     ```
 
-    `ServerClient` wraps `redis-py`. With redis-py 8 or later, add
-    `?protocol=2` to the URL (or pass
-    `redis_client=redis.Redis(..., protocol=2)`); the default RESP3
-    handshake fails against `duxx-server`. Here `start_unix_ns`
+    `ServerClient` wraps `redis-py`. Against a server before 0.5.1
+    (0.4.x or 0.5.0) with redis-py 8 or later, add `?protocol=2` to the
+    URL (or pass `redis_client=redis.Redis(..., protocol=2)`); 0.5.1 and
+    later work with the default RESP3 connection. Here `start_unix_ns`
     defaults to the server's current time.
 
 === "RESP"
@@ -157,10 +157,11 @@ See [Persistence](../concepts/persistence.md).
 
 ## Live span events
 
-In Rust, `TraceStore::subscribe()` returns a receiver that gets a change
-event (channel `trace.<trace_id>`) for every recorded span. `duxx-server`
-does not forward these events: `SUBSCRIBE` and `PSUBSCRIBE` only carry
-memory events. See [Pub/sub](pubsub.md).
+Every recorded or closed span publishes a change event on channel
+`trace.<trace_id>`. On `duxx-server`, `PSUBSCRIBE trace.*` receives them;
+in Rust, `TraceStore::subscribe()` returns a receiver for them. In 0.5.0
+and earlier `duxx-server` did not forward trace events (fixed in 0.5.1).
+See [Pub/sub](pubsub.md).
 
 ## See also
 

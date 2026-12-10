@@ -100,14 +100,14 @@ Pass `storage="redb:./prompts.redb"` to any registry to make it durable. Each pr
 ```python
 from duxxdb import ServerClient
 
-client = ServerClient("redis://localhost:6379/0?protocol=2")
+client = ServerClient("redis://localhost:6379/0")
 client.ping()
 version = client.prompts.put("support", "You are a support agent.")
 print(client.prompts.get("support"))
 ```
 
-!!! warning "Use `protocol=2` with 0.4.x servers"
-    redis-py 8 negotiates RESP3 by default. A 0.5.0 server answers `HELLO 3`, so this works without extra settings. A 0.4.x server doesn't speak RESP3, and the handshake fails with `AttributeError: 'list' object has no attribute 'get'`. If you may connect to a 0.4.x server, keep `?protocol=2` in the URL, or pass `redis_client=redis.Redis(..., protocol=2)`; it works with 0.5.0 too.
+!!! note "Use `protocol=2` with servers before 0.5.1"
+    redis-py 8 negotiates RESP3 by default. 0.5.1 and later servers work with it without extra settings; CI runs the live tests with redis-py 6 and 8. Older servers need RESP2: a 0.4.x server doesn't speak RESP3, and the handshake fails with `AttributeError: 'list' object has no attribute 'get'`; a 0.5.0 server completes the handshake but sends nil replies that redis-py 8 can't read, so a call such as `cost.get_budget()` for a tenant with no budget hangs or raises `TimeoutError`. Against 0.4.x or 0.5.0, add `?protocol=2` to the URL, or pass `redis_client=redis.Redis(..., protocol=2)`.
 
 Memory and sessions have no typed wrapper on `ServerClient`. Send those commands through `client.raw`:
 
@@ -116,4 +116,4 @@ client.raw.execute_command("REMEMBER", "alice", "Prefers email over phone")
 rows = client.raw.execute_command("RECALL", "alice", "contact preference", 5)
 ```
 
-If the server requires a token, put it in the URL (`redis://:TOKEN@host:6379/0?protocol=2`) or pass `password=` to your own redis-py client. For LangChain and LlamaIndex adapters, see [Integrations](integrations.md).
+If the server requires a token, put it in the URL (`redis://:TOKEN@host:6379/0`) or pass `password=` to your own redis-py client. For LangChain and LlamaIndex adapters, see [Integrations](integrations.md).

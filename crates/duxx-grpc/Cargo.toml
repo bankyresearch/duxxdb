@@ -16,7 +16,7 @@ name = "duxx-grpc"
 path = "src/main.rs"
 
 [dependencies]
-duxx-core.workspace = true
+duxx-core = { workspace = true, features = ["signal"] }
 duxx-memory.workspace = true
 duxx-reactive.workspace = true
 duxx-storage.workspace = true

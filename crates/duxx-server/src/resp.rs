@@ -133,8 +133,19 @@ impl RespValue {
         RespValue::BulkString(s.into_bytes())
     }
 
-    /// Append the wire-format encoding to `out`.
+    /// Append the RESP2 wire encoding to `out`.
     pub fn write_to(&self, out: &mut Vec<u8>) {
+        self.write_with(out, false);
+    }
+
+    /// Append the encoding for a connection that negotiated RESP3 with
+    /// `HELLO 3`. Only nulls differ: RESP3 clients (redis-py 8) can't read
+    /// the RESP2 `$-1` and wait for a reply that never comes.
+    pub fn write_resp3(&self, out: &mut Vec<u8>) {
+        self.write_with(out, true);
+    }
+
+    fn write_with(&self, out: &mut Vec<u8>, resp3: bool) {
         match self {
             RespValue::SimpleString(s) => {
                 out.push(b'+');
@@ -163,7 +174,7 @@ impl RespValue {
                 out.extend_from_slice(items.len().to_string().as_bytes());
                 out.extend_from_slice(b"\r\n");
                 for v in items {
-                    v.write_to(out);
+                    v.write_with(out, resp3);
                 }
             }
             RespValue::Map(pairs) => {
@@ -171,14 +182,13 @@ impl RespValue {
                 out.extend_from_slice(pairs.len().to_string().as_bytes());
                 out.extend_from_slice(b"\r\n");
                 for (k, v) in pairs {
-                    k.write_to(out);
-                    v.write_to(out);
+                    k.write_with(out, resp3);
+                    v.write_with(out, resp3);
                 }
             }
-            RespValue::Null => {
-                // RESP2 null bulk string.
-                out.extend_from_slice(b"$-1\r\n");
-            }
+            RespValue::Null if resp3 => out.extend_from_slice(b"_\r\n"),
+            // RESP2 null bulk string.
+            RespValue::Null => out.extend_from_slice(b"$-1\r\n"),
         }
     }
 
@@ -360,6 +370,17 @@ fn read_line<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn null_is_encoded_for_the_negotiated_protocol() {
+        let v = RespValue::Array(vec![RespValue::Null, RespValue::Integer(1)]);
+        let mut resp2 = Vec::new();
+        v.write_to(&mut resp2);
+        assert_eq!(resp2, b"*2\r\n$-1\r\n:1\r\n");
+        let mut resp3 = Vec::new();
+        v.write_resp3(&mut resp3);
+        assert_eq!(resp3, b"*2\r\n_\r\n:1\r\n");
+    }
 
     fn roundtrip(v: RespValue) {
         let bytes = v.to_bytes();
