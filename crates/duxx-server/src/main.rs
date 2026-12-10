@@ -426,12 +426,13 @@ async fn main() -> anyhow::Result<()> {
         });
     }
 
-    // Graceful shutdown: serve until Ctrl+C / SIGTERM, then drain
-    // in-flight connections for `drain_secs` before exiting.
+    // Graceful shutdown: serve until Ctrl+C, SIGTERM (docker stop, systemd,
+    // Kubernetes) or the Windows equivalents, then drain in-flight
+    // connections for `drain_secs` before exiting.
     let drain = std::time::Duration::from_secs(drain_secs);
     let shutdown = async {
-        let _ = tokio::signal::ctrl_c().await;
-        tracing::info!("Ctrl+C received");
+        let signal = duxx_core::signal::shutdown_signal().await;
+        tracing::info!(signal, "shutdown requested");
     };
     let still_open = server.serve_with_shutdown(&addr, shutdown, drain).await?;
     drop(server); // explicit: triggers MemoryStore Drop -> tantivy commit + HNSW dump

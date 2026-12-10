@@ -152,8 +152,8 @@ async fn main() -> anyhow::Result<()> {
 
     tokio::select! {
         res = svc.clone().serve(&addr) => res?,
-        _ = tokio::signal::ctrl_c() => {
-            tracing::info!("Ctrl+C received -- shutting down");
+        signal = duxx_core::signal::shutdown_signal() => {
+            tracing::info!(signal, "shutdown requested");
         }
     }
     drop(svc);
