@@ -52,4 +52,4 @@ Keep the key out of shared config files where you can. See [Embeddings](../conce
 
 ## What the model gets
 
-The client lists ten tools (nine on 0.4.3): `remember`, `recall`, `forget`, `forget_by_key` (master only), `compact`, `session_set`, `session_get`, `tool_cache_put`, `tool_cache_get` and `stats`. A typical exchange: the model calls `remember` with `key="user"` and a fact, and in a later turn calls `recall` with a query and gets the best matches back. As on every surface, `recall` searches all memories regardless of `key`.
+The client lists ten tools (nine on 0.4.3): `remember`, `recall`, `forget`, `forget_by_key` (master only), `compact`, `session_set`, `session_get`, `tool_cache_put`, `tool_cache_get` and `stats`. A typical exchange: the model calls `remember` with `key="user"` and a fact, and in a later turn calls `recall` with a query and gets the best matches back. In 0.4.x, as on every surface, `recall` searches all memories regardless of `key`; `master` scopes it to the key.

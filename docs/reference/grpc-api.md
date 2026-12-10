@@ -50,7 +50,7 @@ When the server runs with `--token`, every RPC must carry the metadata header `a
 
 | # | Field | Type | Notes |
 |---|---|---|---|
-| 1 | `key` | string | Recorded, but recall searches all keys (see [Memory](../primitives/memory.md)). |
+| 1 | `key` | string | In 0.4.x recorded but not used: recall searches all keys. On `master`, recall is scoped to this key. See [Memory](../primitives/memory.md). |
 | 2 | `query` | string | Query text, used for BM25 and, if `embedding` is empty, for the query vector. |
 | 3 | `embedding` | repeated float | Optional query vector. |
 | 4 | `k` | uint32 | Number of hits. 0 means 10. |

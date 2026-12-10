@@ -72,10 +72,12 @@ Returns a flat array of alternating names and values. On 0.4.3:
 ["server", "duxxdb", "version", "0.4.3", "proto", 2, "mode", "standalone"]
 ```
 
-On `master` the array also contains `duxx_protocol` and an integer: the DuxxDB command-schema version shared by RESP, gRPC and MCP. Any arguments are ignored. The server always speaks RESP2.
+In 0.4.3 any arguments are ignored and the server always speaks RESP2.
 
-!!! warning "RESP3 clients"
-    `HELLO 3` doesn't switch the connection to RESP3, and the reply is an array rather than a RESP3 map. Clients that require RESP3 fail their handshake. redis-py 8 defaults to RESP3 and fails with `'list' object has no attribute 'get'`; create the client with `protocol=2`. See [RESP (Redis protocol)](../surfaces/resp.md#client-libraries).
+On `master` (unreleased) `HELLO` follows the Redis form `HELLO [protover [AUTH user token] [SETNAME name]]`: `HELLO 3` replies with a RESP3 map, `HELLO 2` (or no version) with the flat array, and any other version with `NOPROTO`. `AUTH` inside `HELLO` authenticates the connection. The reply also contains `duxx_protocol`, the DuxxDB command-schema version shared by RESP, gRPC and MCP. Other replies stay RESP2 types, which RESP3 clients accept.
+
+!!! warning "RESP3 clients on 0.4.x"
+    In 0.4.3, `HELLO 3` doesn't switch the connection to RESP3, and the reply is an array rather than a RESP3 map. Clients that require RESP3 fail their handshake. redis-py 8 defaults to RESP3 and fails with `'list' object has no attribute 'get'`; create the client with `protocol=2`. This is fixed on `master`. See [RESP (Redis protocol)](../surfaces/resp.md#client-libraries).
 
 ### AUTH
 
@@ -118,8 +120,8 @@ OK
 
 Long-term memory with hybrid recall. See [Memory](../primitives/memory.md) and [Hybrid recall and ranking](../concepts/hybrid-recall.md).
 
-!!! warning "The key doesn't partition recall"
-    `REMEMBER` stores the key with each memory, and `FORGET.KEY` uses it. On `master` and in 0.4.3, though, `RECALL` and `RECALL.FILTER` search **all** memories whatever key you pass. If you need isolation between users or tenants, run separate servers or stores. An open pull request proposes enforcing the key on recall.
+!!! warning "In 0.4.x the key doesn't partition recall"
+    `REMEMBER` stores the key with each memory, and `FORGET.KEY` uses it. In 0.4.3, though, `RECALL` searches **all** memories whatever key you pass. If you need isolation between users or tenants on a release build, run separate servers or stores. On `master` (unreleased, PR #62), `RECALL` and `RECALL.FILTER` return only memories stored under the given key.
 
 ### REMEMBER
 

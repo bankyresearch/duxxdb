@@ -22,7 +22,7 @@
 | Tool | Arguments | What it does |
 |---|---|---|
 | `remember` | `key` (string, required), `text` (string, required) | Stores a memory, indexed for hybrid recall. |
-| `recall` | `key` (string, required), `query` (string, required), `k` (integer, 1–100, default 10) | Returns the top-k memories (vector + BM25, RRF-fused). The key is informational: recall searches all memories. |
+| `recall` | `key` (string, required), `query` (string, required), `k` (integer, 1–100, default 10) | Returns the top-k memories (vector + BM25, RRF-fused). In 0.4.x the key is informational and recall searches all memories; on `master` recall is scoped to the key. |
 | `forget` | `id` (integer, required) | Deletes one memory by the id `remember` returned. |
 | `forget_by_key` | `key` (string, required) | *master only.* Erases every memory under a key and returns the count. |
 | `compact` | none | Rebuilds the index without tombstones and returns how many were reclaimed. |
