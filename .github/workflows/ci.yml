@@ -155,9 +155,14 @@ jobs:
   # Phase 7 RESP command through the Python facade.
   # -----------------------------------------------------------------
   python-facade-e2e:
-    name: python facade e2e (live duxx-server)
+    name: python facade e2e (live duxx-server, redis-py ${{ matrix.redis }})
     runs-on: ubuntu-latest
     needs: test
+    strategy:
+      fail-fast: false
+      matrix:
+        # 6.x speaks RESP2 by default; 8.x negotiates RESP3 with HELLO 3.
+        redis: ['6', '8']
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -172,12 +177,31 @@ jobs:
       - name: Build duxx-server
         run: cargo build -p duxx-server --bin duxx-server --release
       - name: Install facade test deps
-        run: pip install pytest 'redis>=5.0,<7.0'
+        run: pip install pytest 'redis==${{ matrix.redis }}.*'
       - name: End-to-end tests against a live daemon
         working-directory: bindings/python
         env:
           DUXXDB_E2E: '1'
         run: pytest tests/test_server_e2e.py -v
+
+  # -----------------------------------------------------------------
+  # duxxdb-integrations: the RESP client and the LangChain / LlamaIndex
+  # adapters (stubbed client; no server needed).
+  # -----------------------------------------------------------------
+  integrations:
+    name: integrations package
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install
+        working-directory: integrations/python
+        run: pip install -e '.[dev,langchain,llama-index]'
+      - name: Tests
+        working-directory: integrations/python
+        run: pytest -v
 
   # -----------------------------------------------------------------
   # Build the maturin wheel and run the embedded-primitive Python
