@@ -32,10 +32,9 @@ Release tags use a `v` prefix (`v0.5.0`), except `0.2.3`.
     newer work went to `master`. 0.5.0 merges both lines, so it contains
     everything in v0.4.3 as well as the work listed below.
 
-## Unreleased (0.5.1)
+## v0.5.1 (2026-12-23)
 
-Not yet released. These fixes will ship in 0.5.1.
-See [Upgrading from 0.5.0 to 0.5.1](../operations/upgrading.md#upgrading-from-050-to-051).
+A fix release. See [Upgrading from 0.5.0 to 0.5.1](../operations/upgrading.md#upgrading-from-050-to-051).
 
 Breaking changes:
 

@@ -7,7 +7,7 @@ ledger, change notifications and document search. Each primitive lives
 in its own Rust crate and is exposed through one or more surfaces.
 
 Not every primitive is available on every surface. The table below shows
-where each one is reachable in release 0.5.0.
+where each one is reachable in release 0.5.1.
 
 | Primitive | Crate | Rust | Python `duxxdb` | Node | RESP | gRPC | MCP |
 |---|---|---|---|---|---|---|---|

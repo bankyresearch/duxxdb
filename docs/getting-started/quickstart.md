@@ -45,7 +45,7 @@ The refund memory ranks first in both the vector and the keyword search, so it g
 Start `duxx-server` from a [release archive](installation.md#release-binaries) or with Docker:
 
 ```bash
-docker run -d --name duxxdb -p 6379:6379 ghcr.io/bankyresearch/duxxdb:v0.5.0
+docker run -d --name duxxdb -p 6379:6379 ghcr.io/bankyresearch/duxxdb:v0.5.1
 # or
 duxx-server --addr 127.0.0.1:6379
 ```

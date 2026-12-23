@@ -1,6 +1,6 @@
 # FAQ
 
-Answers here describe release 0.5.0 and were checked against its source.
+Answers here describe release 0.5.1 and were checked against its source.
 Where 0.4.x behaves differently, the answer says so.
 
 ## General
