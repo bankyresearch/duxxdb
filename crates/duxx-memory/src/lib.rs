@@ -1286,6 +1286,19 @@ impl MemoryStore {
         Ok(out)
     }
 
+    /// [`MemoryStore::recall`] without the usage bump: same rows, order and
+    /// scores, scoped to `key` in the same way, but nothing in the store
+    /// changes. For callers whose reads must not influence retention.
+    pub fn recall_readonly(
+        &self,
+        key: &str,
+        query_text: &str,
+        query_vec: &[f32],
+        k: usize,
+    ) -> Result<Vec<MemoryHit>> {
+        self.recall_raw(key, query_text, query_vec, k)
+    }
+
     /// Hybrid recall without usage reinforcement — the shared core of
     /// [`recall`] and [`recall_decayed`] so a reranked call reinforces the
     /// final `k` rows exactly once, not its wider candidate set.
@@ -1526,6 +1539,25 @@ mod key_scope_tests {
         let hits = s.recall("small", "wallet", &vector(3), 5).unwrap();
         assert_eq!(hits.len(), 1, "the only row in scope must come back");
         assert_eq!(hits[0].memory.key, "small");
+    }
+
+    #[test]
+    fn recall_readonly_matches_recall_and_records_no_use() {
+        let s = MemoryStore::new(DIM);
+        for i in 0..40 {
+            let key = if i % 2 == 0 { "alice" } else { "bob" };
+            s.remember(key, format!("wallet note {i}"), vector(i))
+                .unwrap();
+        }
+        let quiet = s.recall_readonly("alice", "wallet", &vector(3), 5).unwrap();
+        assert!(s.all_memories().iter().all(|m| m.access_count == 0));
+        let loud = s.recall("alice", "wallet", &vector(3), 5).unwrap();
+        let shape = |hits: &[MemoryHit]| -> Vec<(u64, f32)> {
+            hits.iter().map(|h| (h.memory.id, h.score)).collect()
+        };
+        assert_eq!(quiet.len(), 5);
+        assert_eq!(shape(&quiet), shape(&loud));
+        assert!(quiet.iter().all(|h| h.memory.key == "alice"));
     }
 
     #[test]
