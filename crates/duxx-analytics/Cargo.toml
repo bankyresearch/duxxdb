@@ -12,7 +12,9 @@ repository.workspace = true
 
 [dependencies]
 duxx-memory.workspace = true
-arrow.workspace = true
+# `pool` lets values count towards the memory limit while they exist.
+arrow = { workspace = true, features = ["pool"] }
+arrow-buffer = { version = "60", features = ["pool"] }
 # Only what read-only SQL over Parquet needs. Left out: Avro, compressed
 # CSV/JSON, hashing and encoding functions, plan serialisation.
 # `recursive_protection` keeps deeply nested SQL from overflowing the stack.

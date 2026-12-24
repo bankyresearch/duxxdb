@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 const THREADS: usize = 4;
 
 /// Name, SQL, how often to run it.
-const QUERIES: [(&str, &str, usize); 7] = [
+const QUERIES: [(&str, &str, usize); 8] = [
     ("no table (fixed cost)", "SELECT 1", 400),
     ("count from metadata", "SELECT count(*) FROM t", 200),
     (
@@ -42,6 +42,11 @@ const QUERIES: [(&str, &str, usize); 7] = [
     (
         "join with itself",
         "SELECT a.city, count(*) FROM t a JOIN t b ON a.id = b.customer GROUP BY a.city",
+        20,
+    ),
+    (
+        "text functions",
+        "SELECT max(length(upper(city) || '-' || replace(city, '_', ' '))) FROM t",
         20,
     ),
     (

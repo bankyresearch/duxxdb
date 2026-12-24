@@ -44,6 +44,7 @@
 mod catalog;
 mod engine;
 mod error;
+mod memory;
 mod name;
 mod policy;
 mod query;

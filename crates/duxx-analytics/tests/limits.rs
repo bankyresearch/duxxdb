@@ -1,4 +1,4 @@
-//! Cancelling, and the memory, thread and time limits.
+//! Cancelling, and the limits on memory, threads, time and queries at once.
 
 mod common;
 
@@ -171,6 +171,10 @@ fn limits_of_zero_are_refused() {
             ..limits()
         },
         Limits {
+            queries: 0,
+            ..limits()
+        },
+        Limits {
             memory_bytes: 0,
             ..limits()
         },
@@ -200,5 +204,136 @@ async fn the_thread_limit_sets_how_far_a_query_is_split() {
             || plan.contains(&format!("], {threads})"));
         assert_eq!(split, threads > 1, "{threads}: {plan}");
         assert!(!plan.contains("16"), "{plan}");
+    }
+}
+
+/// An engine on which one query runs at a time.
+async fn one_at_a_time(time: Option<Duration>) -> Fixture {
+    fixture_with(Limits {
+        queries: 1,
+        time,
+        ..limits()
+    })
+    .await
+}
+
+#[tokio::test]
+async fn queries_over_the_limit_wait_their_turn() {
+    let f = one_at_a_time(None).await;
+    let first = f.open().query(ENDLESS).await.unwrap();
+    let (s, count) = (f.open(), "SELECT count(*) FROM orders");
+    let second = tokio::spawn(async move { cells(&s, count).await });
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(!second.is_finished());
+    assert_eq!(f.engine.active_queries(), 1);
+    // Dropping the first makes room, without anyone asking again.
+    drop(first);
+    let second = tokio::time::timeout(Duration::from_secs(20), second).await;
+    assert_eq!(second.unwrap().unwrap(), [["60"]]);
+    until_idle(&f.engine).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn never_more_than_the_limit_at_once_and_all_get_through() {
+    let f = fixture_with(Limits {
+        queries: 3,
+        ..limits()
+    })
+    .await;
+    let all: Vec<_> = (0..40)
+        .map(|i| {
+            let s = f.open();
+            tokio::spawn(async move {
+                // Failing queries must give up their place too.
+                let sql = match i % 4 {
+                    0 => "SELECT nothing FROM orders",
+                    1 => "SELECT 1 / (id - id) FROM orders",
+                    _ => "SELECT count(*) FROM generate_series(1, 300000)",
+                };
+                match s.query(sql).await {
+                    Ok(q) => q.collect().await.is_ok(),
+                    Err(_) => false,
+                }
+            })
+        })
+        .collect();
+    let mut most = 0;
+    while !all.iter().all(|t| t.is_finished()) {
+        most = most.max(f.engine.active_queries());
+        tokio::time::sleep(Duration::from_micros(200)).await;
+    }
+    let mut worked = 0;
+    for t in all {
+        worked += usize::from(t.await.unwrap());
+    }
+    assert_eq!(worked, 20);
+    assert!((2..=3).contains(&most), "{most} at once");
+    until_idle(&f.engine).await;
+}
+
+#[tokio::test]
+async fn waiting_counts_towards_the_time_limit() {
+    let f = one_at_a_time(Some(Duration::from_secs(2))).await;
+    // Rows that nobody reads hold a place, here until the 2 seconds are over.
+    let held = f
+        .open()
+        .query("SELECT * FROM generate_series(1, 10000000)")
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    // This gets its turn after 1 second. If only running counted, it would
+    // then have 2 more.
+    let start = Instant::now();
+    assert_eq!(error(&f.open(), ENDLESS).await, Error::Timeout);
+    let took = start.elapsed();
+    assert!(took >= Duration::from_millis(1900), "{took:?}");
+    assert!(took < Duration::from_millis(2700), "{took:?}");
+    drop(held);
+    until_idle(&f.engine).await;
+}
+
+#[tokio::test]
+async fn a_waiting_query_can_be_cancelled_or_dropped() {
+    let f = one_at_a_time(None).await;
+    let first = f.open().query(ENDLESS).await.unwrap();
+
+    let cancel = CancelHandle::new();
+    let (s, handle) = (f.open(), cancel.clone());
+    let waiting = tokio::spawn(async move { s.query_with("SELECT 1", &handle).await.err() });
+    // One the caller stops waiting for must not take a turn later.
+    let short = Duration::from_millis(200);
+    let given_up = tokio::time::timeout(short, async { f.open().query(ENDLESS).await.err() });
+    assert!(given_up.await.is_err());
+    assert!(!waiting.is_finished());
+    cancel.cancel();
+    assert_eq!(waiting.await.unwrap(), Some(Error::Cancelled));
+
+    drop(first);
+    assert_eq!(cells(&f.open(), "SELECT 1").await, [["1"]]);
+    until_idle(&f.engine).await;
+}
+
+#[tokio::test]
+async fn joins_that_give_out_rows_for_hours_can_be_stopped() {
+    let f = fixture_with(limits()).await;
+    for sql in [
+        // One batch of the second side matches billions of rows of the first.
+        ENDLESS,
+        "SELECT count(*) FROM generate_series(1, 1000000) a CROSS JOIN generate_series(1, 10000000) b",
+        "SELECT count(*) FROM generate_series(1, 1000000) a JOIN generate_series(1, 10000000) b
+         ON a.value < b.value + 5000000",
+        "SELECT count(a.value + b.value) FROM generate_series(1, 1000000) a
+         LEFT JOIN generate_series(1, 10000000) b ON a.value % 3 = b.value % 3 AND a.value + b.value < 0",
+        "SELECT count(*) FROM generate_series(1, 1000000) a
+         JOIN generate_series(1, 10000000) b ON a.value * b.value < 0",
+    ] {
+        let q = f.open().query(sql).await.unwrap();
+        // Long enough to be in the middle of the join.
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        assert_eq!(f.engine.active_queries(), 1, "{sql}");
+        drop(q);
+        let start = Instant::now();
+        until_idle(&f.engine).await;
+        println!("{:?} to stop {sql}", start.elapsed());
     }
 }

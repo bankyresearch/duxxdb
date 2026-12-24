@@ -1,4 +1,5 @@
 use crate::catalog::{Catalogs, RegisteredTable, Registry, Visible, CATALOG};
+use crate::memory::{self, Budget};
 use crate::name::DEFAULT_SCHEMA;
 use crate::query::{CancelHandle, Message, Query, Running, Stop};
 use crate::search::{SearchFunction, SearchSource, SEARCH};
@@ -14,7 +15,7 @@ use datafusion::execution::disk_manager::{DiskManagerBuilder, DiskManagerMode};
 use datafusion::execution::memory_pool::{FairSpillPool, GreedyMemoryPool, MemoryPool};
 use datafusion::execution::object_store::ObjectStoreRegistry;
 use datafusion::execution::runtime_env::{RuntimeEnv, RuntimeEnvBuilder};
-use datafusion::execution::{SessionState, SessionStateBuilder};
+use datafusion::execution::{FunctionRegistry, SessionState, SessionStateBuilder};
 use datafusion::physical_plan::{execute_stream, SendableRecordBatchStream};
 use datafusion::prelude::SessionConfig;
 use futures::StreamExt;
@@ -24,7 +25,7 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 use tokio::runtime::Runtime;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, OwnedSemaphorePermit, Semaphore};
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 use url::Url;
@@ -32,15 +33,25 @@ use url::Url;
 /// What an engine may use.
 #[derive(Debug, Clone)]
 pub struct Limits {
-    /// Memory for sorting, grouping, joining and search results, shared by
-    /// all running queries. A query that needs more fails with
-    /// [`Error::MemoryLimit`]. DataFusion does not count everything: file
-    /// buffers, footers it caches and the working space of a single
-    /// expression come on top.
+    /// Memory for sorting, grouping, joining, search results and values that
+    /// functions build, shared by all running queries. A query that needs more
+    /// fails with [`Error::MemoryLimit`]. File buffers, cached file footers
+    /// and many small values come on top.
+    ///
+    /// Also sets the widest literal, and the widest value that can enter a
+    /// join: this divided by 8192, so 128 KiB by default.
     pub memory_bytes: usize,
     /// Threads that compute, shared by all running queries. File reads and
     /// searches wait on a second set of the same size.
     pub threads: usize,
+    /// Queries that may run at once. More wait their turn, in the order they
+    /// came; [`Session::query`] returns once the turn has come. Waiting counts
+    /// towards `time` and can be cancelled.
+    ///
+    /// A query keeps its place until its rows are read or it is dropped. So a
+    /// caller that holds this many unfinished results and asks for another
+    /// waits for itself, and without a time limit forever.
+    pub queries: usize,
     /// Longest time from the call to the last row being read, including time
     /// the caller spends between rows. `None` for no limit.
     pub time: Option<Duration>,
@@ -59,12 +70,14 @@ pub struct Spill {
 }
 
 impl Default for Limits {
-    /// 1 GiB, up to 4 threads, 30 seconds, 1000 search rows, no disk.
+    /// 1 GiB, up to 4 threads, 16 queries at once, 30 seconds, 1000 search
+    /// rows, no disk.
     fn default() -> Self {
         let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
         Self {
             memory_bytes: 1 << 30,
             threads: cores.min(4),
+            queries: 16,
             time: Some(Duration::from_secs(30)),
             search_rows: 1000,
             spill: None,
@@ -88,7 +101,11 @@ struct Inner {
     env: Arc<RuntimeEnv>,
     /// Functions, settings and optimiser rules; no tables.
     base: SessionState,
+    /// For memory that DataFusion does not count.
+    budget: Budget,
     active: Arc<AtomicUsize>,
+    /// One permit for each query that may run.
+    places: Arc<Semaphore>,
     /// Where queries compute.
     workers: Threads,
     /// Watches clocks and cancel handles on a thread of its own, so that a
@@ -127,7 +144,14 @@ impl Drop for Threads {
 
 impl Engine {
     pub fn new(limits: Limits) -> Result<Self> {
-        if limits.threads == 0 || limits.memory_bytes == 0 || limits.search_rows == 0 {
+        if [
+            limits.threads,
+            limits.queries,
+            limits.memory_bytes,
+            limits.search_rows,
+        ]
+        .contains(&0)
+        {
             return Err(Error::Setup("limits must be greater than zero".into()));
         }
         let stores = Arc::new(TableStores::default());
@@ -144,7 +168,7 @@ impl Engine {
             ),
         };
         let env = RuntimeEnvBuilder::new()
-            .with_memory_pool(pool)
+            .with_memory_pool(pool.clone())
             .with_disk_manager_builder(disk)
             .with_object_store_registry(stores.clone())
             // List folders afresh for every query, so new files are seen.
@@ -163,10 +187,18 @@ impl Engine {
             .options_mut()
             .execution
             .listing_table_ignore_subdirectory = false;
-        let base = SessionStateBuilder::new_with_default_features()
+        let budget = Budget::new(pool, limits.memory_bytes, config.batch_size());
+        let mut base = SessionStateBuilder::new_with_default_features()
             .with_config(config)
             .with_runtime_env(env.clone())
             .build();
+        // Arguments of table functions are computed while planning, so the
+        // functions found by name must be guarded too.
+        let functions: Vec<_> = base.scalar_functions().values().cloned().collect();
+        for function in functions {
+            base.register_udf(memory::guard(function, &budget))
+                .map_err(setup)?;
+        }
 
         Ok(Self {
             inner: Arc::new(Inner {
@@ -175,10 +207,12 @@ impl Engine {
                 registry: RwLock::default(),
                 next_store: AtomicU64::new(1),
                 active: Arc::default(),
+                places: Arc::new(Semaphore::new(limits.queries.min(Semaphore::MAX_PERMITS))),
                 limits,
                 stores,
                 env,
                 base,
+                budget,
             }),
         })
     }
@@ -308,7 +342,8 @@ impl Engine {
         }
     }
 
-    /// Queries whose work has not ended yet.
+    /// Queries whose work has begun and not ended yet. Those waiting for their
+    /// turn are not included.
     pub fn active_queries(&self) -> usize {
         self.inner.active.load(Ordering::SeqCst)
     }
@@ -388,29 +423,30 @@ impl Session {
             .time
             .and_then(|limit| Instant::now().checked_add(limit));
 
+        let stop = Stop::default();
+        let done = CancellationToken::new();
         let (planned, plan) = oneshot::channel();
         // One batch waits while the caller handles another; then the query
         // pauses instead of piling up rows.
         let (messages, received) = mpsc::channel(1);
         let task = inner.workers.get().spawn(run(
             self.state(),
+            inner.budget.clone(),
             sql.to_string(),
-            Active::new(&inner.active),
+            [stop.token(), done.clone()],
+            inner.places.clone(),
+            inner.active.clone(),
             planned,
             messages,
         ));
         let running = Running {
             task: task.abort_handle(),
-            done: CancellationToken::new(),
+            done: done.clone(),
         };
-        let stop = Stop::default();
-        inner.watcher.get().spawn(watch(
-            deadline,
-            cancel.0.clone(),
-            running.done.clone(),
-            stop.clone(),
-            task,
-        ));
+        inner
+            .watcher
+            .get()
+            .spawn(watch(deadline, cancel.0.clone(), done, stop.clone(), task));
 
         let schema = tokio::select! {
             biased;
@@ -463,30 +499,46 @@ impl std::fmt::Debug for Session {
     }
 }
 
-/// Counts a query for as long as its work exists.
-struct Active(Arc<AtomicUsize>);
+/// Counts a query, and keeps its place, for as long as its work exists.
+struct Active {
+    count: Arc<AtomicUsize>,
+    _place: OwnedSemaphorePermit,
+}
 
 impl Active {
-    fn new(count: &Arc<AtomicUsize>) -> Self {
+    fn new(count: Arc<AtomicUsize>, place: OwnedSemaphorePermit) -> Self {
         count.fetch_add(1, Ordering::SeqCst);
-        Self(count.clone())
+        Self {
+            count,
+            _place: place,
+        }
     }
 }
 
 impl Drop for Active {
     fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::SeqCst);
+        self.count.fetch_sub(1, Ordering::SeqCst);
     }
 }
 
+#[allow(clippy::too_many_arguments)] // all of it moves into the task
 async fn run(
     state: SessionState,
+    budget: Budget,
     sql: String,
-    _active: Active,
+    stopped: [CancellationToken; 2],
+    places: Arc<Semaphore>,
+    count: Arc<AtomicUsize>,
     planned: oneshot::Sender<Result<SchemaRef>>,
     messages: mpsc::Sender<Message>,
 ) {
-    let mut rows = match start(&state, &sql).await {
+    // Planning uses a thread too, so it waits as well. The watcher ends this
+    // task, and with it the wait, on a timeout or a cancel.
+    let Ok(place) = places.acquire_owned().await else {
+        return; // never closed
+    };
+    let _active = Active::new(count, place);
+    let mut rows = match start(&state, &budget, &sql, stopped).await {
         Ok(rows) => rows,
         Err(e) => {
             let _ = planned.send(Err(e));
@@ -498,7 +550,10 @@ async fn run(
     }
     while let Some(batch) = rows.next().await {
         let (message, failed) = match batch {
-            Ok(batch) => (Message::Batch(batch), false),
+            Ok(batch) => {
+                memory::hand_over(&batch);
+                (Message::Batch(batch), false)
+            }
             Err(e) => (Message::Failed(e.into()), true),
         };
         if messages.send(message).await.is_err() || failed {
@@ -510,11 +565,23 @@ async fn run(
 
 /// Statements are only ever planned and run as plans. DataFusion's own entry
 /// points, which also carry out `CREATE`, `SET` and the like, are not used.
-async fn start(state: &SessionState, sql: &str) -> Result<SendableRecordBatchStream> {
+async fn start(
+    state: &SessionState,
+    budget: &Budget,
+    sql: &str,
+    stopped: [CancellationToken; 2],
+) -> Result<SendableRecordBatchStream> {
     let statement = statement::parse(sql)?;
     let plan = state.statement_to_plan(statement).await?;
     statement::check_plan(&plan)?;
-    let plan = state.create_physical_plan(&plan).await?;
+    let plan = memory::guard_plan(plan, budget)?;
+    let plan = memory::guard_optimized(state.optimize(&plan)?, budget)?;
+    let plan = memory::stoppable_joins(plan, stopped)?;
+    let plan = state
+        .query_planner()
+        .create_physical_plan(&plan, state)
+        .await?;
+    let plan = memory::check_widths(plan, budget)?;
     Ok(execute_stream(plan, state.task_ctx())?)
 }
 

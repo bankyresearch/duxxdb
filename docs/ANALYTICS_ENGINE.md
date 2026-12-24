@@ -41,7 +41,7 @@ This crate adds:
 | `AccessPolicy` | The host decides, per session, which names exist. |
 | Statement check | Lets reading through and refuses the rest. |
 | Table stores | Give a query access to registered files and to no others. |
-| Limits | Memory, threads, time, search size, disk use, and cancelling. |
+| Limits | Memory, threads, queries at once, time, search size, disk use, and cancelling. |
 
 No DataFusion type appears in the public API, so parts below it can be replaced
 without breaking callers. Arrow types do appear.
@@ -113,6 +113,7 @@ embedding layers. Those details go to the `tracing` log.
 |---|---|---|
 | Memory | 1 GiB | Shared by all queries of an engine. |
 | Threads | up to 4 | For computing. The same number again waits on files and searches. |
+| Queries at once | 16 | More wait their turn, first come, first served. Waiting counts towards the time limit. |
 | Time | 30 s | From the call to the last row read. |
 | `k` in `search` | 1000 | |
 | SQL text | 256 KiB, 2,000 words and operators | Fixed. Values in lists do not count. Deeper statements could overflow the stack and end the process. |
@@ -120,17 +121,53 @@ embedding layers. Those details go to the `tracing` log.
 
 What these do not cover:
 
-- **Memory is not a hard wall.** DataFusion counts what sorting, grouping and
-  joining hold. It does not count file buffers, its cache of file footers, or
-  the output of one expression, so `repeat('x', 1000000000)` is not stopped. If
-  untrusted people write the SQL, run the engine in a process with a memory
-  limit set by the operating system.
+- **The memory limit is close, not exact.** It leaves out file buffers, the
+  cache of file footers, rows already handed to the caller, and results under
+  256 KiB. The test below allows 16 MiB on top of a 16 MiB limit. If untrusted
+  people write the SQL, also run the engine in a process with a memory limit set
+  by the operating system.
 - Cancelling and the time limit answer the caller at once. The work behind them
   ends at its next pause, normally soon after. Two things have no pause and run
   to their end, with the result dropped: a search or embedding call that has
   started, and planning. Planning is short for ordinary SQL, but a statement
   close to the size limit can keep one thread busy for seconds.
-- There is no limit on the number of queries running at once.
+- The limits belong to the engine, not to a session. One caller can take every
+  place, or all the memory. A host with callers that must not affect each other
+  should give each its own engine or limit them itself.
+- A query keeps its place until its rows are read or it is dropped. A caller that
+  holds as many unfinished results as the limit allows, and then asks for
+  another, waits for itself until the time limit ends it.
+- The number of queries that may wait is not limited.
+
+### How memory is counted
+
+DataFusion counts what sorting, grouping and joining hold, but not what an
+expression builds: on its own, it runs `repeat('x', 1000000000)` under any
+limit. The engine adds three checks (`src/memory.rs`):
+
+1. **Functions and `||`.** The most memory a call can need is worked out before
+   it runs. If that is a lot, the call runs on fewer rows at a time. If one row
+   alone does not fit, the query fails. Results over 256 KiB count towards the
+   limit until they are freed.
+2. **Literals** must fit when repeated for a batch of 8,192 rows.
+3. **Values that a step can copy into many rows**, as joins, windows, `unnest`
+   and scalar subqueries do, must fit in the same way.
+
+`tests/memory.rs` runs 34 greedy queries under a 16 MiB limit and measures what
+the process really allocates. In debug builds every function result is also
+compared with its estimate, and a unit test fails when a DataFusion upgrade adds
+a function that nobody has looked at.
+
+This has a price:
+
+- With the default limit, a literal over 128 KiB is refused, and so is a value
+  over 128 KiB that enters a join, even if few rows come out. Text read from
+  Parquet is shared instead of copied, so it is exempt. A higher memory limit
+  raises this in proportion.
+- Estimates assume the worst, so a call on a very large value can be refused
+  although its result would have fitted. For example, `replace` allows for a
+  match at every byte.
+- A large function result that is then sorted or grouped counts twice.
 
 Other limits of this version:
 
@@ -153,37 +190,39 @@ Other programs were open. "Added" is given for two separate runs:
 
 | Query | Plain DataFusion | This engine | Added, run 1 | Added, run 2 |
 |---|---|---|---|---|
-| `SELECT 1` (fixed cost) | 0.161 ms | 0.214 ms | +0.052 ms | +0.060 ms |
-| `count(*)`, answered from metadata | 0.545 ms | 0.629 ms | +0.083 ms | +0.052 ms |
-| Filter and sum | 20.784 ms | 20.789 ms | +0.005 ms | +1.855 ms |
-| Group into 50 | 19.151 ms | 18.935 ms | -0.216 ms | -0.321 ms |
-| Group into many, top 10 | 77.287 ms | 79.386 ms | +2.099 ms | -0.294 ms |
-| Join with itself | 95.498 ms | 94.845 ms | -0.653 ms | -1.069 ms |
-| Return about 490,000 rows | 25.659 ms | 25.407 ms | -0.252 ms | -0.081 ms |
+| `SELECT 1` (fixed cost) | 0.158 ms | 0.220 ms | +0.062 ms | +0.064 ms |
+| `count(*)`, answered from metadata | 0.523 ms | 0.570 ms | +0.046 ms | +0.040 ms |
+| Filter and sum | 18.211 ms | 18.433 ms | +0.221 ms | -0.353 ms |
+| Group into 50 | 17.968 ms | 17.628 ms | -0.340 ms | +0.063 ms |
+| Group into many, top 10 | 65.424 ms | 66.538 ms | +1.114 ms | -0.569 ms |
+| Join with itself | 83.907 ms | 89.367 ms | +5.460 ms | +2.367 ms |
+| Text functions on each row | 96.408 ms | 99.914 ms | +3.506 ms | +3.865 ms |
+| Return about 490,000 rows | 21.527 ms | 21.420 ms | -0.107 ms | -0.012 ms |
 
 (The two time columns are from run 1.) So the layer adds less than 0.1 ms to each
-query. On the larger queries the difference is within the noise.
+query. The memory checks add about 4% to the query made of text functions and 3
+to 7% to the join. On the others the difference is within the noise.
+These figures were taken just before the way joins pause was changed, which can
+move the join figure a little.
 
 The same benchmark compares `search('m', 'note 42 blue', 10)` over 20,000
-memories of 64 dimensions with calling the store from Rust: 0.630 ms directly
-and 1.440 ms through SQL in run 1. SQL added 0.8 ms in run 1 and 1.3 ms in run 2,
-for planning the statement and moving the rows.
+memories of 64 dimensions with calling the store from Rust: 0.571 ms directly
+and 1.458 ms through SQL. SQL adds 0.9 ms, for planning the statement and moving
+the rows.
 
 ## Next steps
 
 Roughly in this order. Each should come with tests and measurements.
 
-1. **Firmer limits**: a bound on functions that build huge values, and on
-   queries running at once.
-2. **Tables with history**: Delta Lake or Iceberg. The `deltalake` crate
+1. **Tables with history**: Delta Lake or Iceberg. The `deltalake` crate
    currently works with DataFusion 55, so this waits for a matching release or
    starts with Iceberg.
-3. **A Python package**, separate from the existing one, which should not grow.
-4. **Object storage** (S3 and compatible), through the same per-table stores.
-5. **Filters inside search**: pass `WHERE kind = ...` to the store's own filter
+2. **A Python package**, separate from the existing one, which should not grow.
+3. **Object storage** (S3 and compatible), through the same per-table stores.
+4. **Filters inside search**: pass `WHERE kind = ...` to the store's own filter
    so that `k` counts matching rows.
-6. **Writes**: only together with a table format that makes them atomic.
-7. **Our own operators**, one at a time, where a benchmark shows DataFusion's is
+5. **Writes**: only together with a table format that makes them atomic.
+6. **Our own operators**, one at a time, where a benchmark shows DataFusion's is
    the bottleneck and ours is faster.
-8. **Several computers**: last. One machine goes a long way, and this needs the
+7. **Several computers**: last. One machine goes a long way, and this needs the
    table format first.

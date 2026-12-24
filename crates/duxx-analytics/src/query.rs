@@ -44,6 +44,10 @@ impl Stop {
         self.token.clone().cancelled_owned()
     }
 
+    pub(crate) fn token(&self) -> CancellationToken {
+        self.token.clone()
+    }
+
     pub(crate) fn reason(&self) -> Option<Error> {
         self.reason.get().cloned()
     }
