@@ -186,28 +186,30 @@ Measured on 2026-12-25 on a laptop with an Intel Core i7-1360P and 16 GB of
 memory, Windows 11, Rust 1.99.1 (GNU), 4 threads. Data: one Parquet file of
 3,000,000 rows and 5 columns, 64 MB, read from the disk cache. The build had
 link-time optimisation off and 16 codegen units, to save memory, for both sides.
-Other programs were open. "Added" is given for two separate runs:
+Other programs were open, and the laptop slowed down at times, so some runs
+were repeated: these are the first two in which plain DataFusion took under
+100 ms for the join and under 115 ms for the text functions. "Added" is given
+for both:
 
 | Query | Plain DataFusion | This engine | Added, run 1 | Added, run 2 |
 |---|---|---|---|---|
-| `SELECT 1` (fixed cost) | 0.158 ms | 0.220 ms | +0.062 ms | +0.064 ms |
-| `count(*)`, answered from metadata | 0.523 ms | 0.570 ms | +0.046 ms | +0.040 ms |
-| Filter and sum | 18.211 ms | 18.433 ms | +0.221 ms | -0.353 ms |
-| Group into 50 | 17.968 ms | 17.628 ms | -0.340 ms | +0.063 ms |
-| Group into many, top 10 | 65.424 ms | 66.538 ms | +1.114 ms | -0.569 ms |
-| Join with itself | 83.907 ms | 89.367 ms | +5.460 ms | +2.367 ms |
-| Text functions on each row | 96.408 ms | 99.914 ms | +3.506 ms | +3.865 ms |
-| Return about 490,000 rows | 21.527 ms | 21.420 ms | -0.107 ms | -0.012 ms |
+| `SELECT 1` (fixed cost) | 0.170 ms | 0.299 ms | +0.129 ms | +0.065 ms |
+| `count(*)`, answered from metadata | 0.656 ms | 0.724 ms | +0.068 ms | +0.078 ms |
+| Filter and sum | 21.576 ms | 21.446 ms | -0.130 ms | -1.098 ms |
+| Group into 50 | 22.589 ms | 23.169 ms | +0.580 ms | +0.916 ms |
+| Group into many, top 10 | 87.999 ms | 86.679 ms | -1.320 ms | -2.902 ms |
+| Join with itself | 90.166 ms | 98.046 ms | +7.879 ms | +5.460 ms |
+| Text functions on each row | 113.359 ms | 119.446 ms | +6.086 ms | -2.865 ms |
+| Return about 490,000 rows | 24.691 ms | 24.391 ms | -0.300 ms | -0.369 ms |
 
-(The two time columns are from run 1.) So the layer adds less than 0.1 ms to each
-query. The memory checks add about 4% to the query made of text functions and 3
-to 7% to the join. On the others the difference is within the noise.
-These figures were taken just before the way joins pause was changed, which can
-move the join figure a little.
+(The two time columns are from run 1.) So the layer adds about 0.1 ms to each
+query, and 6 to 9% to the join. In the six runs that were too slow to use, the
+join ranged from 1% faster to 9% slower. The query made of text functions ranged
+from 3% faster to 5% slower. On the others the difference is within the noise.
 
 The same benchmark compares `search('m', 'note 42 blue', 10)` over 20,000
-memories of 64 dimensions with calling the store from Rust: 0.571 ms directly
-and 1.458 ms through SQL. SQL adds 0.9 ms, for planning the statement and moving
+memories of 64 dimensions with calling the store from Rust: 0.522 ms directly
+and 1.359 ms through SQL. SQL adds 0.8 ms, for planning the statement and moving
 the rows.
 
 ## Next steps
