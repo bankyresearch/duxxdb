@@ -12,7 +12,7 @@ Every crate, binding, and integration in this repository (`bankyresearch/duxxdb`
 duxx-core   duxx-storage  duxx-index   duxx-query    duxx-memory   duxx-reactive
 duxx-embed  duxx-trace    duxx-prompts duxx-datasets duxx-eval     duxx-replay
 duxx-cost   duxx-docs     duxx-token   duxx-coldtier duxx-grpc     duxx-mcp
-duxx-server duxx-cli      duxx-bench   bindings/*    integrations/*
+duxx-server duxx-cli      duxx-bench   duxx-analytics bindings/*  integrations/*
 ```
 
 `duxx-server` is the complete Apache-2.0 single-node agent database: hybrid vector + BM25 + structured retrieval, agent-native primitives (`MEMORY`, `TOOL_CACHE`, `SESSION`, `TRACE`, `PROMPTS`, `DATASETS`, `EVAL`, `REPLAY`, `COST`), RESP/gRPC/MCP/Python/Node surfaces, token auth, RBAC, TLS/mTLS, Prometheus metrics, and Parquet export.

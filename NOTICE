@@ -28,6 +28,8 @@ Third-Party Open-Source Components Integrated or Depended Upon:
   * tantivy (https://github.com/quickwit-oss/tantivy) — MIT
   * hnsw_rs (https://github.com/jean-pierreBoth/hnswlib-rs) — MIT / Apache-2.0
   * Apache Arrow & Parquet (https://arrow.apache.org) — Apache-2.0
+  * Apache DataFusion (https://datafusion.apache.org) — Apache-2.0
+    (duxx-analytics only)
   * Tokio & Tonic (https://tokio.rs) — MIT
   * Rustls (https://github.com/rustls/rustls) — Apache-2.0 / ISC / MIT
   * PyO3 (https://pyo3.rs) & napi-rs (https://napi.rs) — Apache-2.0 / MIT

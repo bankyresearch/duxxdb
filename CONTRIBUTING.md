@@ -248,6 +248,7 @@ crates/duxx-server/       RESP2/3 daemon (Valkey-compat)
 crates/duxx-mcp/          MCP stdio JSON-RPC server
 crates/duxx-grpc/         tonic gRPC daemon
 crates/duxx-coldtier/     Apache Parquet exporter
+crates/duxx-analytics/    experimental read-only SQL engine (DataFusion)
 crates/duxx-cli/          duxx CLI + examples
 crates/duxx-bench/        criterion benches
 bindings/python/          PyO3 + maturin abi3 wheel

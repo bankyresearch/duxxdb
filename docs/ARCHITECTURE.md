@@ -85,7 +85,7 @@ create/verify/restore provides consistent filesystem snapshots.
 
 ---
 
-## 4. Crate map (21 crates, all Apache-2.0)
+## 4. Crate map (22 crates, all Apache-2.0)
 
 ```
                  access surfaces
@@ -146,6 +146,7 @@ create/verify/restore provides consistent filesystem snapshots.
 | `duxx-mcp` | MCP stdio JSON-RPC server (Claude / Cline / any MCP agent) |
 | `duxx-cli` | Interactive shell + worked examples |
 | `duxx-bench` | Criterion benchmarks |
+| `duxx-analytics` | **Experimental.** Read-only SQL over Parquet, joined with hybrid recall. Reads from `duxx-memory`; nothing depends on it |
 
 `bindings/python` (PyO3, abi3 wheel) and `bindings/node` (napi-rs) wrap the
 embedded engine.
@@ -316,9 +317,15 @@ Their engineering status and roadmap are tracked as issues in the
 
 - Distributed / sharded cluster mode and multi-tenancy — single node here; those
   are DuxxDB Cloud.
-- OLAP dashboards — that's the cold tier's job (Parquet → Spark/DuckDB).
-- A full SQL surface — retrieval is via the agent primitives and hybrid recall,
-  not a SQL parser.
+- SQL or analytics **in the memory store and its servers**. Retrieval there is
+  via the agent primitives and hybrid recall, not a SQL parser, and RESP, gRPC,
+  MCP and the bindings have no SQL command.
+
+Analytics is a separate, experimental part: the `duxx-analytics` crate, a
+read-only SQL engine a Rust program can embed. It queries Parquet files and can
+join them with a memory search. No other crate depends on it, so the servers do
+not contain it. It is not a dashboard, a warehouse or a replacement for the
+tools that read the cold tier. See [ANALYTICS_ENGINE.md](ANALYTICS_ENGINE.md).
 
 ---
 
