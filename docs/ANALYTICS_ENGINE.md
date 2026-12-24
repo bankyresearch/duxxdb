@@ -204,8 +204,9 @@ for both:
 
 (The two time columns are from run 1.) So the layer adds about 0.1 ms to each
 query, and 6 to 9% to the join. In the six runs that were too slow to use, the
-join ranged from 1% faster to 9% slower. The query made of text functions ranged
-from 3% faster to 5% slower. On the others the difference is within the noise.
+join ranged from 1% faster to 9% slower. The query made of text functions was 5%
+slower and 3% faster in the two runs shown, and up to 8% slower in the others.
+On the remaining queries the difference is within the noise.
 
 The same benchmark compares `search('m', 'note 42 blue', 10)` over 20,000
 memories of 64 dimensions with calling the store from Rust: 0.522 ms directly
