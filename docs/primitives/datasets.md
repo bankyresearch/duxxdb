@@ -91,7 +91,7 @@ not random. `get` without a version returns the latest version.
     ```python
     from duxxdb.server import ServerClient
 
-    client = ServerClient(url="redis://localhost:6379?protocol=2")
+    client = ServerClient(url="redis://localhost:6379")
     client.datasets.create("refunds")
     v = client.datasets.add("refunds", [{"text": "Where is my refund?", "split": "eval"}])
     client.datasets.tag("refunds", v, "golden")
@@ -101,7 +101,8 @@ not random. `get` without a version returns the latest version.
     ```
 
     Search hits are `DatasetHit(dataset, version, row_id, score, text)`.
-    With redis-py 8 or later keep `?protocol=2` in the URL.
+    Against a server before 0.5.1 (0.4.x or 0.5.0) with redis-py 8 or
+    later, add `?protocol=2` to the URL.
 
 === "RESP"
 
@@ -121,7 +122,7 @@ not random. `get` without a version returns the latest version.
     1) 1) "refunds"
        2) (integer) 1
        3) "r1"
-       4) "0.646447"
+       4) "0.353553"
        5) "Where is my refund?"
     ...
     ```
@@ -158,8 +159,17 @@ could come from any key.
 
 Search returns up to `k` rows, best match first.
 
-!!! warning "Known issue: the score is a distance (0.4.3 and 0.5.0)"
-    Hits come back best first, but the `score` field holds the cosine **distance** (`1 − similarity`, clamped to 0–1), not the similarity the source comments describe: an exact match scores 0.0 and an unrelated item scores near 1.0. Use the order of the results, or compute `1 − score` if you need a similarity. Don't sort by `score` descending; that puts the worst match first.
+The `score` is the cosine similarity between the query and the row
+text, clamped to 0–1: higher is closer, and an exact match scores about
+1.0.
+
+!!! note "Changed in 0.5.1"
+    0.5.0 and earlier reported `1 − similarity` here, so an exact match
+    scored about 0.0 and an unrelated row near 1.0. The order of the
+    results was already best first. If you sorted by `score` ascending or
+    compared it with a threshold tuned against those values, flip the
+    comparison when you upgrade. See
+    [Upgrading](../operations/upgrading.md#upgrading-from-050-to-051).
 
 ## Persistence
 

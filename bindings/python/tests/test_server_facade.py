@@ -413,6 +413,62 @@ def test_cost_aggregate_with_filter(client):
     assert json.loads(cmd[2]) == {"since_unix_ns": 1000}
 
 
+# Server-shaped replies: the JSON field names the Rust structs serialize.
+# Regression for dataclasses whose field names did not match, which made
+# aggregate() buckets read 0, cluster_expensive() raise TypeError and
+# replay.diff() lose its steps.
+
+
+def test_cost_aggregate_decodes_server_buckets(client):
+    sc, fake = client
+    fake.reply = [json.dumps({
+        "key": "gpt-4o", "count": 3, "tokens_in": 30, "tokens_out": 60,
+        "total_usd": 1.5, "mean_usd": 0.5,
+    }).encode()]
+    [bucket] = sc.cost.aggregate("model")
+    assert (bucket.key, bucket.count, bucket.total_usd, bucket.mean_usd) == ("gpt-4o", 3, 1.5, 0.5)
+    assert (bucket.cost_usd, bucket.entries) == (1.5, 3)  # old names
+
+
+def test_cost_cluster_expensive_decodes_server_clusters(client):
+    sc, fake = client
+    fake.reply = [json.dumps({
+        "representative_entry_id": "e1",
+        "representative_input": "summarise the report",
+        "total_usd": 9.0,
+        "members": [{"entry_id": "e1", "cost_usd": 5.0, "similarity": 1.0}],
+    }).encode()]
+    [cluster] = sc.cost.cluster_expensive()
+    assert cluster.representative_entry_id == "e1"
+    assert cluster.total_usd == 9.0
+    assert cluster.members[0]["similarity"] == 1.0
+    assert (cluster.representative_id, cluster.total_cost_usd) == ("e1", 9.0)
+
+
+def test_cost_alerts_decode_utilization(client):
+    sc, fake = client
+    fake.reply = [json.dumps({
+        "tenant": "acme", "status": "warning", "spent_usd": 90.0,
+        "budget_usd": 100.0, "period": "monthly", "utilization": 0.9,
+    }).encode()]
+    [alert] = sc.cost.alerts()
+    assert alert.utilization == 0.9
+
+
+def test_replay_diff_decodes_invocation_diffs(client):
+    sc, fake = client
+    step = {"idx": 0, "kind": {"kind": "llm_call"}, "original_output": "a",
+            "replay_output": "b", "differs": True}
+    fake.reply = json.dumps({
+        "source_trace_id": "t", "replay_run_id": "r",
+        "invocation_diffs": [step], "differing_count": 1,
+    }).encode()
+    diff = sc.replay.diff("t", "r")
+    assert diff.invocation_diffs == [step]
+    assert diff.per_step == [step]  # old name
+    assert diff.differing_count == 1
+
+
 # ----------------------------------------------------------------- general
 
 

@@ -165,8 +165,8 @@ impl Prompt {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PromptHit {
     pub prompt: Prompt,
-    /// Cosine similarity in `[0, 1]` (HNSW returns `[0, 2]` for the
-    /// stored 1 - cosine distance; we map it).
+    /// Cosine similarity, clamped to `[0, 1]`. Higher is closer: an
+    /// identical text scores about `1.0`.
     pub score: f32,
 }
 
@@ -776,16 +776,16 @@ impl PromptRegistry {
         let raw = self.inner.vector_index.read().search(&query_vec, k);
         let id_to_key = self.inner.id_to_key.read();
         let mut out = Vec::with_capacity(raw.len());
-        for (id, dist) in raw {
+        for (id, similarity) in raw {
             let key = match id_to_key.get(&id) {
                 Some(k) => k.clone(),
                 None => continue,
             };
             if let Some(prompt) = self.get(&key.0, key.1) {
-                // VectorIndex returns 1 - cosine_similarity (distance).
-                // Map back to similarity in [0, 1] (clamp the rare
-                // numerical drift outside that range).
-                let sim = (1.0 - dist).clamp(0.0, 1.0);
+                // VectorIndex::search already returns cosine similarity
+                // (higher = closer). Clamp to [0, 1]: negative cosine and
+                // rounding drift above 1 carry no extra meaning here.
+                let sim = similarity.clamp(0.0, 1.0);
                 out.push(PromptHit { prompt, score: sim });
             }
         }
@@ -1058,6 +1058,34 @@ mod tests {
         assert!(!hits.is_empty());
         // The closest hit must be the "hello world" prompt.
         assert!(hits[0].prompt.content.contains("hello"));
+    }
+
+    #[test]
+    fn search_scores_are_similarity_highest_first() {
+        // Regression: scores were 1 - similarity, so an exact match scored
+        // about 0 and an unrelated prompt about 1.
+        let r = reg();
+        r.put("greeting", "hello world how are you", serde_json::json!({}))
+            .unwrap();
+        r.put(
+            "refund",
+            "refund policy for damaged items",
+            serde_json::json!({}),
+        )
+        .unwrap();
+        r.put(
+            "weather",
+            "forecast rain in the mountains",
+            serde_json::json!({}),
+        )
+        .unwrap();
+        let hits = r.search("hello world how are you", 3).unwrap();
+        assert_eq!(hits[0].prompt.name, "greeting");
+        assert!(hits[0].score > 0.99, "exact match scored {}", hits[0].score);
+        for w in hits.windows(2) {
+            assert!(w[0].score >= w[1].score, "scores not descending: {hits:?}");
+        }
+        assert!(hits.last().unwrap().score < hits[0].score);
     }
 
     #[test]

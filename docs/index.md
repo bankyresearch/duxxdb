@@ -21,7 +21,7 @@ You can embed it in a Python, Rust or Node program, or run it as a server that s
 | [Replay](primitives/replay.md) | Captured agent runs replayed with overrides |
 | [Cost](primitives/cost.md) | Token and cost ledger with per-tenant budgets |
 | [Documents](primitives/documents.md) | Ingested documents, chunked for retrieval with citations |
-| [Pub/sub](primitives/pubsub.md) | A change feed of memory writes |
+| [Pub/sub](primitives/pubsub.md) | A change feed of writes to memory and the other stores |
 
 ## Ways in
 
@@ -42,7 +42,7 @@ DuxxDB is young software (0.5.0). The docs mark known issues where they matter. 
 - **The default embedder is a toy.** `hash:32` matches words, not meaning. Configure OpenAI or Cohere for semantic recall.
 - **A single process.** There's no replication or clustering in the open-source servers.
 
-Features added in 0.5.0 are marked **New in 0.5.0** or **Changed in 0.5.0** where an older server may still be in use. See [Upgrading](operations/upgrading.md#upgrading-from-04x-to-050).
+Features added in 0.5.0 are marked **New in 0.5.0** or **Changed in 0.5.0** where an older server may still be in use. See [Upgrading](operations/upgrading.md#upgrading-from-04x-to-050). Fixes that will ship in 0.5.1, which is not yet released, are marked **Changed in 0.5.1** or **Fixed in 0.5.1**; one of them changes the direction of search and clustering scores. See [Upgrading from 0.5.0 to 0.5.1](operations/upgrading.md#upgrading-from-050-to-051).
 
 ## Part of the Duxx Stack
 

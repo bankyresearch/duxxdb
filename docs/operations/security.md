@@ -44,7 +44,7 @@ redis-cli -a "$DUXX_TOKEN" PING
 
 ```python
 import redis
-r = redis.Redis(host="db.internal", port=6379, password="<your-token>", protocol=2)
+r = redis.Redis(host="db.internal", port=6379, password="<your-token>")
 ```
 
 Behaviour once authentication is on:
@@ -161,7 +161,7 @@ redis-cli --tls --cacert ca.crt -h db.example.internal -p 6379 -a "<your-token>"
 
 ```python
 r = redis.Redis(host="db.example.internal", port=6379, password="<your-token>",
-                ssl=True, ssl_ca_certs="ca.crt", protocol=2)
+                ssl=True, ssl_ca_certs="ca.crt")
 ```
 
 Mutual TLS authenticates the connection, not the principal: clients still

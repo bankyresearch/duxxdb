@@ -23,7 +23,7 @@
 
 services:
   duxxdb:
-    image: ${DUXX_IMAGE:-ghcr.io/bankyresearch/duxxdb:v0.2.2}
+    image: ${DUXX_IMAGE:-ghcr.io/bankyresearch/duxxdb:v0.5.0}
     # Or build locally from the repo root: `docker compose build`.
     build:
       context: ../..

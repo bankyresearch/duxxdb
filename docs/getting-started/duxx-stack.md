@@ -23,7 +23,7 @@ The Duxx-AI side is documented in [Using DuxxDB](https://duxx-ai.readthedocs.io/
 
 !!! warning "Check these before you connect the two"
     - **Embedded version pin.** Duxx-AI's `[duxxdb]` extra pins `duxxdb>=0.1.1,<0.2.0`, so `DuxxBackend` runs on duxxdb 0.1.2, not 0.5.0. The server-based integrations aren't affected: they only need `redis` (they were checked against a 0.4.3 server).
-    - **RESP2 on 0.4.x servers.** Duxx-AI connects with `redis.from_url`. Against a 0.4.x server with redis-py 8, add `/0?protocol=2` to the URL, for example `redis://:TOKEN@localhost:6379/0?protocol=2`. Without it, connecting fails with `'list' object has no attribute 'get'`. A 0.5.0 server answers `HELLO 3`, so the suffix isn't needed there, but it does no harm.
+    - **RESP2 on servers before 0.5.1.** Duxx-AI connects with `redis.from_url`. Against a 0.4.x or 0.5.0 server with redis-py 8, add `/0?protocol=2` to the URL, for example `redis://:TOKEN@localhost:6379/0?protocol=2`. Without it, connecting to 0.4.x fails with `'list' object has no attribute 'get'`, and on 0.5.0 any command that returns nil hangs or times out. 0.5.1 and later work with the default client; the suffix does no harm there.
     - **Isolation by agent.** `DuxxServerBackend` sends the `agent_id` as the memory key. Since 0.5.0 recall is scoped to the key, so each agent recalls only its own memories. On a 0.4.x server recall doesn't filter by key, and agents sharing one server can recall each other's memories. See [Memory](../primitives/memory.md).
 
 ## A minimal setup
@@ -42,7 +42,7 @@ Point Duxx-AI at it:
 from duxx_ai import MemoryManager
 from duxx_ai.memory.storage import DuxxServerBackend
 
-url = "redis://localhost:6379/0?protocol=2"
+url = "redis://localhost:6379/0"
 memory = MemoryManager(backend=DuxxServerBackend(url, agent_id="support"), agent_id="support")
 memory.remember("Customer prefers email")
 print([e.content for e in memory.recall("contact preference", k=3)])

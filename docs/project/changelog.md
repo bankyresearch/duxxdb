@@ -32,6 +32,65 @@ Release tags use a `v` prefix (`v0.5.0`), except `0.2.3`.
     newer work went to `master`. 0.5.0 merges both lines, so it contains
     everything in v0.4.3 as well as the work listed below.
 
+## Unreleased (0.5.1)
+
+Not yet released. These fixes will ship in 0.5.1.
+See [Upgrading from 0.5.0 to 0.5.1](../operations/upgrading.md#upgrading-from-050-to-051).
+
+Breaking changes:
+
+- **Search and clustering scores are similarities.** `PROMPT.SEARCH`,
+  `DATASET.SEARCH`, `PromptRegistry.search`, `DatasetRegistry.search` and
+  the member `similarity` of `EVAL.CLUSTER_FAILURES` and
+  `COST.CLUSTER_EXPENSIVE` report the cosine similarity clamped to 0–1:
+  higher is closer, and an exact match scores about 1.0. 0.5.0 and
+  earlier reported `1 − similarity`, and the clustering thresholds
+  compared that inverted value, so identical failures or requests were
+  never grouped while dissimilar ones could be. The default thresholds
+  (`sim_threshold` 0.8 for eval, 0.7 for cost) are unchanged and now
+  mean what they say. Result order is unchanged.
+
+Fixes:
+
+- `duxx-server` and `duxx-grpc` shut down gracefully on `SIGTERM` as well
+  as `SIGINT` on Unix, and on Ctrl+C, Ctrl+Break, console close, logoff
+  or system shutdown on Windows. `docker stop`, systemd and Kubernetes
+  now get the connection drain and the index save; before, only Ctrl+C
+  did.
+- `duxx_resp_commands_total`, `duxx_resp_command_duration_seconds`,
+  `duxx_resp_remembers_total` and `duxx_resp_recalls_total` are updated
+  for every command; they were registered but always read 0. Failed
+  commands count as `duxx_resp_errors_total{kind="command"}`. The `cmd`
+  label uses fixed values `(unknown)`, `(unauthenticated)`, `(denied)`
+  and `(invalid)` for requests that don't reach a command, including
+  commands rejected on a connection in subscribe mode.
+- `SUBSCRIBE` and `PSUBSCRIBE` deliver change events from traces,
+  prompts, datasets, evals, replay and cost (including `cost.alerts`),
+  not only memory.
+- Python `ServerClient`: `cost.aggregate()` buckets report `count`,
+  `total_usd` and `mean_usd` (they read 0 before), `cost.cluster_expensive()`
+  returns `CostCluster` objects (it raised `TypeError`), `cost.alerts()`
+  items carry `utilization`, `replay.diff()` fills `invocation_diffs`
+  (it was always empty), and `ReplayRun` has `created_at_unix_ns`. The
+  old field names remain as read-only aliases; `CostAlert.raised_at_unix_ns`
+  was removed.
+- After `HELLO 3`, nil replies are sent as RESP3 nulls; in 0.5.0 redis-py
+  8 clients hung or timed out on any command that returned nil.
+- `duxxdb-integrations`: `DuxxDBClient.ping()` returns `True` on a
+  healthy server; it always returned `False`.
+- The `openai:` and `cohere:` embedders take `OPENAI_BASE_URL` and
+  `COHERE_BASE_URL` (requests go to `<base>/embeddings` or
+  `<base>/embed`), so the servers can use a compatible API such as a
+  self-hosted server or a proxy; before, the endpoints were fixed.
+  `DUXX_EMBEDDER_DIM` sets the vector size for models whose name doesn't
+  give it. A missing API key reports where the key is needed.
+- The Node package's `package.json` reports version 0.5.0; it said 0.2.2.
+- Packaging: the Compose file and Kubernetes manifest default to the
+  `ghcr.io/bankyresearch/duxxdb:v0.5.0` image instead of `v0.2.2`.
+- CI tests the `duxxdb-integrations` package, and runs the live
+  `ServerClient` tests with redis-py 6 and 8, so a default RESP3 client
+  is covered.
+
 ## v0.5.0 (2026-12-10)
 
 Breaking changes:

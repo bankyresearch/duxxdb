@@ -12,8 +12,8 @@ All classes are importable from the top-level package, for example `from duxxdb 
 !!! warning "Embeddings are your job in the embedded classes"
     The embedded `MemoryStore` and `ToolCache` take embeddings you compute yourself (lists of floats whose length equals `dim`). The registries (`PromptRegistry`, `DatasetRegistry`, `EvalRegistry`, `CostLedger`) embed text internally with the built-in hashing embedder of size `dim`. See [Embeddings](../concepts/embeddings.md).
 
-!!! warning "redis-py 8, `ServerClient` and 0.4.x servers"
-    redis-py 8 opens connections with RESP3 by default. A 0.5.0 server answers that handshake. Against a 0.4.x server it fails with `AttributeError: 'list' object has no attribute 'get'`; ask for RESP2 in the URL, or pass your own client:
+!!! note "redis-py 8, `ServerClient` and servers before 0.5.1"
+    redis-py 8 opens connections with RESP3 by default. 0.5.1 and later servers work with it, so the default URL works. Against older servers, ask for RESP2: on 0.4.x the handshake fails with `AttributeError: 'list' object has no attribute 'get'`, and on 0.5.0 any call that gets a nil reply (for example `cost.get_budget()` for a tenant with no budget) hangs or raises `TimeoutError`. Ask for RESP2 in the URL, or pass your own client:
 
     ```python
     from duxxdb import ServerClient
@@ -132,7 +132,7 @@ One persisted prompt. Returned by every `PromptRegistry` lookup.
 
 ### `PromptHit`
 
-One hit from `PromptRegistry.search`. Wraps a `Prompt` with a score in `[0, 1]`. Despite the name, the score is the cosine distance: lower is closer. See [Prompts](../primitives/prompts.md#search-results).
+One hit from `PromptRegistry.search`. Wraps a `Prompt` with a score in `[0, 1]`: the cosine similarity, higher is closer. Changed in 0.5.1: 0.5.0 and earlier returned `1 − similarity` (lower was closer). See [Prompts](../primitives/prompts.md#search-results).
 
 - `prompt` (attribute)
 - `score` (attribute)
@@ -199,7 +199,7 @@ Constructor: `DatasetRegistry(dim=32, storage=None)`
 - `sample(name, version, n, split=None)`: Sample up to ``n`` rows from a specific version.
 - `size(name, version, split=None)`
 - `splits(name, version)`
-- `search(query, k=10, name_filter=None)`: Semantic search across the catalog. Returns ``(dataset, version, row_id, score, text)`` tuples.
+- `search(query, k=10, name_filter=None)`: Semantic search across the catalog. Returns ``(dataset, version, row_id, score, text)`` tuples, best first; `score` is the cosine similarity in `[0, 1]`, higher is closer (`1 − similarity` in 0.5.0 and earlier). See [Datasets](../primitives/datasets.md#search-results).
 - `dim` (attribute)
 
 ### `Dataset`
@@ -386,12 +386,16 @@ Wraps Phase 7.6 ``COST.*`` commands.
 
 ### `CostAlert`
 
-CostAlert(tenant: str, status: str, spent_usd: float = 0.0, budget_usd: float = 0.0, period: Any = None, raised_at_unix_ns: int = 0)
+CostAlert(tenant: str, status: str, spent_usd: float = 0.0, budget_usd: float = 0.0, period: Any = None, utilization: float = 0.0)
+
+`utilization` is `spent_usd / budget_usd`. Changed in 0.5.1: added `utilization` and removed `raised_at_unix_ns`, which the server never sent.
 
 
 ### `CostBucket`
 
-CostBucket(key: str, cost_usd: float = 0.0, tokens_in: int = 0, tokens_out: int = 0, entries: int = 0)
+CostBucket(key: str, count: int = 0, tokens_in: int = 0, tokens_out: int = 0, total_usd: float = 0.0, mean_usd: float = 0.0)
+
+Changed in 0.5.1: the fields match the server's reply. `cost_usd` (for `total_usd`) and `entries` (for `count`) remain as read-only aliases; in 0.5.0 and earlier they always read 0.
 
 
 ### `CostBudget`
@@ -401,7 +405,9 @@ CostBudget(tenant: str, period: Any = None, amount_usd: float = 0.0, warn_pct: f
 
 ### `CostCluster`
 
-CostCluster(representative_id: str, representative_text: str, members: list[Any] = <factory>, total_cost_usd: float = 0.0)
+CostCluster(representative_entry_id: str, representative_input: str, total_usd: float = 0.0, members: list[Any] = <factory>)
+
+One dict per member in `members`: `entry_id`, `cost_usd` and `similarity` (cosine similarity to the representative, 0 to 1). Changed in 0.5.1: the fields match the server's reply; in 0.5.0 and earlier `cluster_expensive()` raised `TypeError`. `representative_id`, `representative_text` and `total_cost_usd` remain as read-only aliases.
 
 
 ### `CostEntry`
@@ -417,6 +423,8 @@ Dataset(name: str, version: int, rows: list[DatasetRow] = <factory>, metadata: A
 ### `DatasetHit`
 
 DatasetHit(dataset: str, version: int, row_id: str, score: float, text: str)
+
+`score` is the cosine similarity in `[0, 1]`, higher is closer (`1 − similarity` in 0.5.0 and earlier).
 
 
 ### `DatasetRow`
@@ -480,6 +488,8 @@ Wraps Phase 7.4 ``EVAL.*`` commands.
 
 FailureCluster(representative_row_id: str, representative_text: str, members: list[Any] = <factory>, mean_score: float = 0.0)
 
+One dict per member in `members`: `row_id`, `score` and `similarity` (cosine similarity to the representative, 0 to 1; `1 − similarity` in 0.5.0 and earlier). See [Evaluation](../primitives/eval.md#clustering-failures).
+
 
 ### `Prompt`
 
@@ -489,6 +499,8 @@ Prompt(name: str, version: int, content: str, metadata: Any = None, created_at_u
 ### `PromptHit`
 
 PromptHit(name: str, version: int, score: float, content: str)
+
+`score` is the cosine similarity in `[0, 1]`, higher is closer (`1 − similarity` in 0.5.0 and earlier).
 
 
 ### `PromptsAPI`
@@ -524,7 +536,9 @@ Wraps Phase 7.5 ``REPLAY.*`` commands.
 
 ### `ReplayDiff`
 
-ReplayDiff(source_trace_id: str, replay_run_id: str, per_step: list[Any] = <factory>, differing_count: int = 0)
+ReplayDiff(source_trace_id: str, replay_run_id: str, invocation_diffs: list[Any] = <factory>, differing_count: int = 0)
+
+One dict per invocation in `invocation_diffs`: `idx`, `kind`, `original_output`, `replay_output` and `differs`. Changed in 0.5.1: renamed from `per_step`, which was always empty; `per_step` remains as a read-only alias.
 
 
 ### `ReplayInvocation`
@@ -534,7 +548,9 @@ ReplayInvocation(idx: int = 0, span_id: str = , kind: Any = None, model: str | N
 
 ### `ReplayRun`
 
-ReplayRun(id: str, source_trace_id: str = , mode: str = live, overrides: list[Any] = <factory>, status: str = pending, current_idx: int = 0, outputs: Any = None, replay_trace_id: str | None = None, metadata: Any = None, started_at_unix_ns: int = 0, completed_at_unix_ns: int | None = None)
+ReplayRun(id: str, source_trace_id: str = , mode: str = live, overrides: list[Any] = <factory>, status: str = pending, current_idx: int = 0, outputs: Any = None, replay_trace_id: str | None = None, metadata: Any = None, created_at_unix_ns: int = 0, completed_at_unix_ns: int | None = None)
+
+Changed in 0.5.1: `created_at_unix_ns` replaces `started_at_unix_ns`, which was always 0; `started_at_unix_ns` remains as a read-only alias.
 
 
 ### `ReplaySession`

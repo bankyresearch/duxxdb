@@ -46,7 +46,7 @@ curl -s http://127.0.0.1:9100/metrics | grep -v '^#'
 
 All metric names start with `duxx_resp_`. The full catalogue, with types
 and labels, is in the [Metrics reference](../reference/metrics.md). For
-operations, what matters is which ones you can rely on today.
+operations, what matters is when each one is updated.
 
 **Reliable:**
 
@@ -54,21 +54,30 @@ operations, what matters is which ones you can rely on today.
 - `duxx_resp_active_connections` (gauge): connections open now.
 - `duxx_resp_errors_total{kind}` (counter): `kind="conn"` counts
   connections that ended with an error; `kind="conn_limit"` counts
-  connections rejected by `--max-connections`.
+  connections rejected by `--max-connections`; `kind="command"` counts
+  commands that returned an error reply.
+- `duxx_resp_commands_total{cmd}` (counter) and
+  `duxx_resp_command_duration_seconds{cmd}` (histogram): every command,
+  by name. Unknown, unauthenticated, denied and malformed requests are
+  grouped under the fixed labels `(unknown)`, `(unauthenticated)`,
+  `(denied)` and `(invalid)`; `(invalid)` also covers commands rejected
+  on a connection in subscribe mode.
+- `duxx_resp_remembers_total` and `duxx_resp_recalls_total` (counters):
+  successful `REMEMBER*` and `RECALL*` calls.
 
 **Refreshed only at certain moments:** `duxx_resp_memory_count`,
 `duxx_resp_session_count`, `duxx_resp_memory_compactions` and
 `duxx_resp_memory_tombstone_ratio` are updated when a new connection is
 accepted, and the compaction gauges also after `COMPACT`
-(`crates/duxx-server/src/lib.rs`, around lines 619 to 626). With
+(`crates/duxx-server/src/lib.rs`, around lines 620 to 627). With
 long-lived pooled connections they can lag well behind the real values.
 
-**Not working:** `duxx_resp_commands_total`,
-`duxx_resp_command_duration_seconds`, `duxx_resp_remembers_total` and
-`duxx_resp_recalls_total` are registered but never incremented, so they
-always read zero (confirmed in the 0.5.0 source and against the v0.4.3
-binary). Do not build dashboards or alerts on them. Measure request rate
-and latency on the client side instead.
+!!! note "Changed in 0.5.1"
+    In 0.5.0 and earlier, `duxx_resp_commands_total`,
+    `duxx_resp_command_duration_seconds`, `duxx_resp_remembers_total` and
+    `duxx_resp_recalls_total` were registered but never incremented, so
+    they always read zero. On those versions, measure request rate and
+    latency on the client side.
 
 ### Prometheus scrape config
 
@@ -93,6 +102,8 @@ annotation-based discovery.
 | Near the connection cap | `duxx_resp_active_connections > 0.8 * <your DUXX_MAX_CONNECTIONS>` |
 | Connections being rejected | `rate(duxx_resp_errors_total{kind="conn_limit"}[5m]) > 0` |
 | Many connection errors | `rate(duxx_resp_errors_total{kind="conn"}[5m]) > <baseline>` |
+| Many failed commands | `rate(duxx_resp_errors_total{kind="command"}[5m]) > <baseline>` |
+| Slow recall | `histogram_quantile(0.99, sum by (le) (rate(duxx_resp_command_duration_seconds_bucket{cmd="RECALL"}[5m]))) > 0.05` |
 | Index bloat after deletes (approximate; the gauge lags) | `duxx_resp_memory_tombstone_ratio > 0.3`; run `COMPACT`, or set `--auto-compact-ratio` |
 | Approaching the memory cap (approximate; the gauge lags) | `duxx_resp_memory_count > 0.9 * <your DUXX_MAX_MEMORIES>` |
 

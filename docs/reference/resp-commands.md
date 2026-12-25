@@ -72,10 +72,12 @@ For a guided introduction, see [RESP (Redis protocol)](../surfaces/resp.md). For
 ["server", "duxxdb", "version", "0.5.0", "proto", 2, "duxx_protocol", 1, "mode", "standalone", "role", "master", "modules", []]
 ```
 
-`duxx_protocol` is the DuxxDB command-schema version shared by RESP, gRPC and MCP; it's `1` in 0.5.0. `role` is the Redis replication role and is always `master`. Other replies stay RESP2 types, which RESP3 clients accept.
+`duxx_protocol` is the DuxxDB command-schema version shared by RESP, gRPC and MCP; it's `1` in 0.5.0. `role` is the Redis replication role and is always `master`. After `HELLO 3`, nil replies are sent as RESP3 nulls (`_`); other replies stay RESP2 types, which RESP3 clients accept.
 
-!!! warning "RESP3 clients on 0.4.x servers"
-    Changed in 0.5.0. A 0.4.x server ignores the arguments to `HELLO` and always replies with a flat array (`server`, `version`, `proto` 2, `mode`), so clients that require RESP3 fail their handshake. redis-py 8 defaults to RESP3 and fails with `'list' object has no attribute 'get'`; against a 0.4.x server, create the client with `protocol=2`. See [RESP (Redis protocol)](../surfaces/resp.md#client-libraries).
+!!! warning "RESP3 clients on servers before 0.5.1"
+    Changed in 0.5.0. A 0.4.x server ignores the arguments to `HELLO` and always replies with a flat array (`server`, `version`, `proto` 2, `mode`), so clients that require RESP3 fail their handshake. redis-py 8 defaults to RESP3 and fails with `'list' object has no attribute 'get'`.
+
+    Changed in 0.5.1. A 0.5.0 server answers `HELLO 3` with a map but still sends nil replies as the RESP2 `$-1`, which redis-py 8 can't parse: any command that returns nil hangs until the client's socket timeout. Against 0.4.x or 0.5.0, create the client with `protocol=2`. See [RESP (Redis protocol)](../surfaces/resp.md#client-libraries).
 
 ### AUTH
 
@@ -254,7 +256,7 @@ Document ingestion with citations. You supply already-extracted text, and DuxxDB
 
 ## Pub/sub
 
-Memory writes and deletes publish change events. The channel is `memory.<key>`. Subscribe to one key, or use a glob pattern such as `memory.*`. See [Change streams](../primitives/pubsub.md).
+Writes to every store publish change events on channel `<table>.<key>`: `memory.<key>`, `trace.<trace_id>`, `prompt.<name>`, `dataset.<name>`, `eval.<run_id>`, `replay.<id>`, `cost.<tenant>` and `cost.alerts.<tenant>`. Subscribe to one channel, or use a glob pattern such as `memory.*`. Before 0.5.1, only memory events were delivered. See [Change streams](../primitives/pubsub.md).
 
 | Command | Notes |
 |---|---|
@@ -322,7 +324,10 @@ A versioned prompt registry with tags and semantic search. See [Prompts](../prim
 | `PROMPT.SEARCH query [k]` | array of `[name, version, score, content]` | read |
 | `PROMPT.DIFF name version_a version_b` | bulk string: a line diff with ` `, `-` and `+` prefixes | read |
 
-`PROMPT.SEARCH` returns hits best first. The score is the cosine *distance* (`1 − similarity`), not a similarity: an exact match scores 0 and an unrelated prompt about 1. `DATASET.SEARCH` scores work the same way. See [Prompts](../primitives/prompts.md#search-results).
+`PROMPT.SEARCH` returns hits best first. The score is the cosine similarity, clamped to 0–1: higher is closer, and an exact match scores about 1. `DATASET.SEARCH` scores work the same way. See [Prompts](../primitives/prompts.md#search-results).
+
+!!! note "Changed in 0.5.1"
+    0.5.0 and earlier returned the cosine *distance* (`1 − similarity`) as the score of `PROMPT.SEARCH` and `DATASET.SEARCH`, and as the member `similarity` of `EVAL.CLUSTER_FAILURES` and `COST.CLUSTER_EXPENSIVE`; the clustering thresholds were compared with that inverted value. The result order is unchanged. See [Upgrading](../operations/upgrading.md#upgrading-from-050-to-051).
 
 `PROMPT.GET` returns the latest version when you give only a name. A numeric second argument selects a version; anything else is treated as a tag. Deleted version numbers are never reused.
 
@@ -382,7 +387,7 @@ Score a model or prompt against a dataset, compare runs, and cluster failures. S
 | `EVAL.COMPARE run_a run_b` | comparison JSON | read |
 | `EVAL.CLUSTER_FAILURES run_id [score_threshold] [sim_threshold] [max_clusters]` | array of cluster JSON | read |
 
-In `EVAL.START`, pass `-` for `prompt_name` and `prompt_version` when the run isn't tied to a registered prompt. `EVAL.CLUSTER_FAILURES` groups rows scoring below `score_threshold` (default 0.5) by semantic similarity of their outputs (`sim_threshold`, default 0.8), returning at most `max_clusters` (default 10).
+In `EVAL.START`, pass `-` for `prompt_name` and `prompt_version` when the run isn't tied to a registered prompt. `EVAL.CLUSTER_FAILURES` groups rows scoring below `score_threshold` (default 0.5) by semantic similarity of their outputs (`sim_threshold`, default 0.8: members have a cosine similarity of at least 0.8 to the cluster's representative), returning at most `max_clusters` (default 10).
 
 ## Replay
 
@@ -425,7 +430,7 @@ A token and cost ledger with budgets and alerts. See [Cost](../primitives/cost.m
 - `filter_json` accepts `tenant`, `model`, `prompt_name`, `since_unix_ns`, `until_unix_ns` and `limit` (0 means no limit). Pass `-` for no filter.
 - `group_by` is `tenant`, `model`, `prompt`, `day` or `none`.
 - `period` is `daily`, `weekly`, `monthly`, or a number of seconds.
-- `COST.CLUSTER_EXPENSIVE` defaults: `sim_threshold` 0.7, `max_clusters` 10, `top_n` 50. It groups the most expensive entries by the similarity of their `input_text`.
+- `COST.CLUSTER_EXPENSIVE` defaults: `sim_threshold` 0.7, `max_clusters` 10, `top_n` 50. It groups the most expensive entries by the similarity of their `input_text`: each member has a cosine similarity of at least `sim_threshold` to the cluster's representative.
 
 ```text
 > COST.RECORD acme gpt-4o 120 40 0.0021

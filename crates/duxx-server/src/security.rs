@@ -337,15 +337,32 @@ impl AuthCatalog {
 #[derive(Debug, Clone)]
 pub struct AuthState {
     principal: Option<Principal>,
+    /// The connection negotiated RESP3 with `HELLO 3`.
+    resp3: bool,
 }
 
 impl AuthState {
     pub fn anonymous() -> Self {
-        Self { principal: None }
+        Self {
+            principal: None,
+            resp3: false,
+        }
     }
 
     pub fn unauthenticated() -> Self {
-        Self { principal: None }
+        Self {
+            principal: None,
+            resp3: false,
+        }
+    }
+
+    /// True once the connection asked for RESP3 with `HELLO 3`.
+    pub fn resp3(&self) -> bool {
+        self.resp3
+    }
+
+    pub fn set_resp3(&mut self, on: bool) {
+        self.resp3 = on;
     }
 
     pub fn disabled() -> Self {
@@ -357,6 +374,7 @@ impl AuthState {
                 tenant: None,
                 caps: Capabilities::all(),
             }),
+            resp3: false,
         }
     }
 

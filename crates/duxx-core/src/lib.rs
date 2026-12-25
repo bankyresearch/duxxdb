@@ -6,6 +6,8 @@
 
 pub mod error;
 pub mod schema;
+#[cfg(feature = "signal")]
+pub mod signal;
 pub mod value;
 
 pub use error::{Error, Result};

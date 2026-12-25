@@ -59,12 +59,35 @@ impl<T: Embedder + ?Sized> Embedder for std::sync::Arc<T> {
     }
 }
 
+#[cfg(any(feature = "openai", feature = "cohere"))]
+fn env_nonempty(name: &str) -> Option<String> {
+    std::env::var(name).ok().filter(|v| !v.trim().is_empty())
+}
+
+/// `DUXX_EMBEDDER_DIM`, for models whose vector size the name doesn't give.
+#[cfg(any(feature = "openai", feature = "cohere"))]
+fn dim_override() -> Result<Option<usize>> {
+    match env_nonempty("DUXX_EMBEDDER_DIM") {
+        None => Ok(None),
+        Some(v) => match v.trim().parse::<usize>() {
+            Ok(d) if d > 0 => Ok(Some(d)),
+            _ => Err(duxx_core::Error::Internal(format!(
+                "DUXX_EMBEDDER_DIM must be a positive integer, got {v}"
+            ))),
+        },
+    }
+}
+
 /// Build an embedder from a string spec — convenient for env-var config.
 ///
 /// Recognized specs:
 /// - `"hash:<dim>"`                     — `HashEmbedder` of given dim
 /// - `"openai:<model>"` (with `openai` feature) — uses `OPENAI_API_KEY` env
 /// - `"cohere:<model>"` (with `cohere` feature) — uses `COHERE_API_KEY` env
+///
+/// For the HTTP providers, `OPENAI_BASE_URL` / `COHERE_BASE_URL` point the
+/// embedder at a compatible API (Azure, vLLM, Ollama, a proxy), and
+/// `DUXX_EMBEDDER_DIM` overrides the vector size guessed from the model name.
 ///
 /// Returns `Ok(None)` if no spec is given (caller picks a default).
 pub fn from_spec(spec: Option<&str>) -> Result<Option<Box<dyn Embedder>>> {
@@ -81,17 +104,33 @@ pub fn from_spec(spec: Option<&str>) -> Result<Option<Box<dyn Embedder>>> {
         }
         #[cfg(feature = "openai")]
         "openai" => {
-            let key = std::env::var("OPENAI_API_KEY")
-                .map_err(|_| duxx_core::Error::Internal("OPENAI_API_KEY not set".to_string()))?;
-            let dim = openai::default_dim_for_model(rest);
-            Ok(Some(Box::new(OpenAIEmbedder::new(key, rest, dim))))
+            let key = std::env::var("OPENAI_API_KEY").map_err(|_| {
+                duxx_core::Error::Internal(
+                    "OPENAI_API_KEY not set: the openai embedder needs it in the server's environment"
+                        .to_string(),
+                )
+            })?;
+            let dim = dim_override()?.unwrap_or_else(|| openai::default_dim_for_model(rest));
+            let mut e = OpenAIEmbedder::new(key, rest, dim);
+            if let Some(base) = env_nonempty("OPENAI_BASE_URL") {
+                e = e.with_base_url(&base);
+            }
+            Ok(Some(Box::new(e)))
         }
         #[cfg(feature = "cohere")]
         "cohere" => {
-            let key = std::env::var("COHERE_API_KEY")
-                .map_err(|_| duxx_core::Error::Internal("COHERE_API_KEY not set".to_string()))?;
-            let dim = cohere::default_dim_for_model(rest);
-            Ok(Some(Box::new(CohereEmbedder::new(key, rest, dim))))
+            let key = std::env::var("COHERE_API_KEY").map_err(|_| {
+                duxx_core::Error::Internal(
+                    "COHERE_API_KEY not set: the cohere embedder needs it in the server's environment"
+                        .to_string(),
+                )
+            })?;
+            let dim = dim_override()?.unwrap_or_else(|| cohere::default_dim_for_model(rest));
+            let mut e = CohereEmbedder::new(key, rest, dim);
+            if let Some(base) = env_nonempty("COHERE_BASE_URL") {
+                e = e.with_base_url(&base);
+            }
+            Ok(Some(Box::new(e)))
         }
         other => Err(duxx_core::Error::Internal(format!(
             "unknown embedder kind: {other} (built-in features: hash{}{})",

@@ -40,9 +40,10 @@ How to read the table:
   `PromptRegistry`, and so on) run the engine embedded in your Python
   process. `duxxdb.server.ServerClient` is a thin wrapper over `redis-py`
   that talks to a running `duxx-server` over RESP. With redis-py 8 or
-  later and a 0.4.x server, connect with `protocol=2` (for example
-  `ServerClient(url="redis://localhost:6379?protocol=2")`); a 0.5.0
-  server doesn't need it. See
+  later and a server before 0.5.1 (0.4.x or 0.5.0), connect with
+  `protocol=2` (for example
+  `ServerClient(url="redis://localhost:6379?protocol=2")`); 0.5.1 and
+  later servers don't need it. See
   [Python](../surfaces/python.md).
 - **Node** bindings cover memory, the tool cache and sessions only. See
   [Node](../surfaces/node.md).

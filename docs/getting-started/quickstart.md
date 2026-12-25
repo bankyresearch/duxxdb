@@ -67,12 +67,12 @@ $ redis-cli
    3) "My favourite colour is blue"
 ```
 
-Or from Python with redis-py. A 0.5.0 server accepts redis-py's default RESP3 handshake. `protocol=2` is only needed against 0.4.x servers, and it works with both:
+Or from Python with redis-py. From 0.5.1 the server works with redis-py's default RESP3 connection; against an older server (0.4.x or 0.5.0) with redis-py 8, add `protocol=2`:
 
 ```python
 import redis
 
-r = redis.Redis(host="localhost", port=6379, protocol=2, decode_responses=True)
+r = redis.Redis(host="localhost", port=6379, decode_responses=True)
 
 r.execute_command("REMEMBER", "user_42", "Order #9910 arrived broken, I want a refund")
 for mem_id, score, text in r.execute_command("RECALL", "user_42", "refund for broken order", 3):

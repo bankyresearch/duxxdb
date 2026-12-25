@@ -894,7 +894,7 @@ impl EvalRegistry {
             });
 
             let id_to_key = self.inner.id_to_key.read();
-            for (internal_id, dist) in neighbors {
+            for (internal_id, similarity) in neighbors {
                 let (other_run, other_row) = match id_to_key.get(&internal_id) {
                     Some(k) => k.clone(),
                     None => continue,
@@ -902,7 +902,8 @@ impl EvalRegistry {
                 if other_run != run_id || other_row == seed.row_id || visited.contains(&other_row) {
                     continue;
                 }
-                let sim = (1.0 - dist).clamp(0.0, 1.0);
+                // `search` already returns cosine similarity (higher = closer).
+                let sim = similarity.clamp(0.0, 1.0);
                 if sim < smt {
                     continue;
                 }
@@ -915,6 +916,20 @@ impl EvalRegistry {
                         });
                         visited.insert(other_row);
                     }
+                }
+            }
+            drop(id_to_key);
+
+            // The HNSW search is approximate and can miss exact duplicates
+            // of the query vector, so failures with the seed's exact text
+            // join its cluster directly.
+            for other in &failures {
+                if other.output_text == seed.output_text && visited.insert(other.row_id.clone()) {
+                    cluster_members.push(FailureClusterMember {
+                        row_id: other.row_id.clone(),
+                        score: other.score,
+                        similarity: 1.0,
+                    });
                 }
             }
 
@@ -1180,6 +1195,41 @@ mod tests {
                 assert_ne!(m.row_id, "p1");
             }
         }
+    }
+
+    #[test]
+    fn cluster_failures_puts_identical_outputs_together() {
+        // Regression: similarity was inverted, so identical failures scored
+        // 0 and fell below the threshold: each became its own cluster.
+        let r = reg();
+        let id = start_run(&r);
+        for row in ["f1", "f2", "f3"] {
+            r.score(
+                &id,
+                row,
+                0.1,
+                "the model hallucinated a phone number",
+                serde_json::Value::Null,
+            )
+            .unwrap();
+        }
+        r.score(
+            &id,
+            "f4",
+            0.1,
+            "request timed out waiting for upstream",
+            serde_json::Value::Null,
+        )
+        .unwrap();
+        let clusters = r.cluster_failures(&id, 0.5, 0.9, 10).unwrap();
+        let big = &clusters[0];
+        let mut rows: Vec<&str> = big.members.iter().map(|m| m.row_id.as_str()).collect();
+        rows.sort();
+        assert_eq!(rows, vec!["f1", "f2", "f3"], "clusters: {clusters:?}");
+        assert!(big.members.iter().all(|m| m.similarity > 0.99));
+        assert!(clusters
+            .iter()
+            .any(|c| c.members.len() == 1 && c.members[0].row_id == "f4"));
     }
 
     #[test]

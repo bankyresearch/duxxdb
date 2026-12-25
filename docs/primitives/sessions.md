@@ -63,12 +63,14 @@ lost when the process stops.
     and multi-key `DEL` are not supported. The `sessions` field of
     `INFO` reports how many entries the store holds.
 
-    With redis-py 8 or later, connect with `protocol=2`:
+    From Python, use any Redis client (against a server before 0.5.1
+    with redis-py 8 or later, add `protocol=2`; on 0.5.0 a `GET` of a
+    missing key otherwise hangs):
 
     ```python
     import redis
 
-    r = redis.Redis(host="127.0.0.1", port=6379, decode_responses=True, protocol=2)
+    r = redis.Redis(host="127.0.0.1", port=6379, decode_responses=True)
     r.set("conv-42", '{"step":2}')
     print(r.get("conv-42"))
     ```

@@ -59,7 +59,7 @@ start = false
 restart-after-upgrade = true
 
 [dependencies]
-duxx-core.workspace = true
+duxx-core = { workspace = true, features = ["signal"] }
 duxx-memory.workspace = true
 duxx-reactive.workspace = true
 duxx-storage.workspace = true
@@ -75,6 +75,7 @@ serde.workspace = true
 serde_json.workspace = true
 uuid.workspace = true
 tokio.workspace = true
+tokio-stream.workspace = true
 bytes.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true

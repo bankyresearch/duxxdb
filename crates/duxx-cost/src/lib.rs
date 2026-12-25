@@ -836,7 +836,7 @@ impl CostLedger {
             let mut total = seed.cost_usd;
 
             let id_to_entry = self.inner.id_to_entry.read();
-            for (internal_id, dist) in neighbors {
+            for (internal_id, similarity) in neighbors {
                 let other_id = match id_to_entry.get(&internal_id) {
                     Some(s) => s.clone(),
                     None => continue,
@@ -848,7 +848,8 @@ impl CostLedger {
                 if !candidate_ids.contains(&other_id) {
                     continue;
                 }
-                let sim = (1.0 - dist).clamp(0.0, 1.0);
+                // `search` already returns cosine similarity (higher = closer).
+                let sim = similarity.clamp(0.0, 1.0);
                 if sim < smt {
                     continue;
                 }
@@ -860,6 +861,21 @@ impl CostLedger {
                         similarity: sim,
                     });
                     visited.insert(other_id);
+                }
+            }
+            drop(id_to_entry);
+
+            // The HNSW search is approximate and can miss exact duplicates
+            // of the query vector, so entries with the seed's exact input
+            // join its cluster directly.
+            for other in &candidates {
+                if other.input_text == seed.input_text && visited.insert(other.id.clone()) {
+                    total += other.cost_usd;
+                    members.push(ExpenseClusterMember {
+                        entry_id: other.id.clone(),
+                        cost_usd: other.cost_usd,
+                        similarity: 1.0,
+                    });
                 }
             }
             clusters.push(ExpenseCluster {
@@ -1065,6 +1081,35 @@ mod tests {
         assert_eq!(alerts.len(), 1);
         assert_eq!(alerts[0].tenant, "acme");
         assert_eq!(alerts[0].status, BudgetStatus::Warning);
+    }
+
+    #[test]
+    fn cluster_expensive_puts_identical_inputs_together() {
+        // Regression: similarity was inverted, so identical inputs scored 0
+        // and were never grouped.
+        let l = ledger();
+        for cost in [5.0, 4.0, 3.0] {
+            l.record(entry(
+                "acme",
+                "gpt-4o",
+                cost,
+                "summarise the quarterly report",
+            ))
+            .unwrap();
+        }
+        l.record(entry("acme", "gpt-4o", 2.0, "translate a menu into french"))
+            .unwrap();
+        let clusters = l
+            .cluster_expensive(&CostFilter::default(), 0.9, 10, 50)
+            .unwrap();
+        let top = &clusters[0];
+        assert_eq!(top.members.len(), 3, "clusters: {clusters:?}");
+        assert!((top.total_usd - 12.0).abs() < 1e-9);
+        assert!(top.members.iter().all(|m| m.similarity > 0.99));
+        assert!(top
+            .members
+            .iter()
+            .all(|m| m.entry_id != clusters.last().unwrap().representative_entry_id));
     }
 
     #[test]

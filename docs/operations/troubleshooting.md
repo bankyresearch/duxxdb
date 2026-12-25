@@ -11,14 +11,24 @@ reproduced with the v0.4.3 release binaries. Behaviour that changed in 0.5.0 is 
 
 Reproduced with redis-py 8.2 against v0.4.3. redis-py 8 and later default
 to RESP3 and send `HELLO 3` on connect. A 0.4.x server replies with RESP2,
-and the client fails while reading the handshake. A 0.5.0 server answers
-`HELLO 3` with a RESP3 map, so upgrading the server fixes it. Against a
-0.4.x server, ask for RESP2:
+and the client fails while reading the handshake. Upgrade the server to
+0.5.1 or later, or ask for RESP2:
 
 ```python
 import redis
 r = redis.Redis(host="localhost", port=6379, password="<your-token>", protocol=2)
 ```
+
+### redis-py: `TimeoutError: Timeout reading from ...`, or a command that never returns
+
+Seen in CI with a default redis-py 8 client against 0.5.0, on
+`ServerClient.cost.get_budget()` for a tenant with no budget. A 0.5.0
+server answers `HELLO 3`, but it still sends a nil reply as the RESP2
+`$-1`, which redis-py 8's RESP3 parser can't read. The client waits until
+its socket timeout, or forever if none is set. Any command that can reply
+nil is affected, for example getting a missing prompt, budget or run.
+Fixed in 0.5.1, which sends nulls as RESP3 `_` after `HELLO 3`. Against a
+0.5.0 server, connect with `protocol=2` as above.
 
 ### redis-py: `Authentication required.` on connect without a password
 
@@ -92,7 +102,8 @@ matching `DUXX_MAX_*` setting if the request is legitimate. See
 | `storage spec must be 'kind:path' ...` / `unknown storage kind: ...` | `DUXX_STORAGE` must be `memory:_`, `redb:<file>` or `dir:<dir>`. |
 | `single-file redb mode is not yet supported for --phase7-storage` | Use `--phase7-storage dir:<dir>` or `memory`. |
 | `unknown embedder kind: ...` / `bad embedder spec: ...` | `DUXX_EMBEDDER` must be `hash:<dim>`, `openai:<model>` or `cohere:<model>`. |
-| `OPENAI_API_KEY not set` / `COHERE_API_KEY not set` | Set the key in the environment of the server process. |
+| `OPENAI_API_KEY not set: the openai embedder needs it in the server's environment` (or the `COHERE_API_KEY` equivalent; before 0.5.1 just `OPENAI_API_KEY not set`) | Set the key in the environment of the server process. For a local server that ignores the key (with `OPENAI_BASE_URL` or `COHERE_BASE_URL`), set any value. |
+| `DUXX_EMBEDDER_DIM must be a positive integer, got ...` | `DUXX_EMBEDDER_DIM` is zero or not a number. Set it to the model's vector size, or unset it. |
 | `... must be a positive integer` / `... must be greater than zero` | A `DUXX_MAX_*` value is empty, zero or not a number. |
 | `unknown arg: ...` | The flag does not exist in this build. Check `duxx-server --help`; some flags, such as `--auto-compact-ratio`, are new in 0.5.0 (see [Upgrading](upgrading.md#upgrading-from-04x-to-050)). |
 | Address already in use | Another process holds the port. Pick another `--addr` or `--metrics-addr`. A taken metrics port logs `metrics endpoint stopped` and the RESP server keeps running. |
@@ -105,11 +116,12 @@ matching `DUXX_MAX_*` setting if the request is legitimate. See
 The log line `opened memory store rows=... vectors_loaded=... vectors_added=... text_rebuilt=...`
 tells you what happened. If `vectors_added` is large or `text_rebuilt=true`,
 the indexes were rebuilt from rows because the previous shutdown did not
-write them out. That happens after a crash, a hard kill, or a `SIGTERM`
-(the current shutdown handler waits for `SIGINT`/Ctrl+C; see
+write them out. That happens after a crash, a hard kill (`SIGKILL`, or
+an orchestrator grace period shorter than `--drain-secs`), or, on 0.5.0
+and earlier, a `SIGTERM`: those versions saved the indexes only on
+`SIGINT`/Ctrl+C (fixed in 0.5.1; see
 [Deployment](deployment.md#shutdown-signal)). Rows keep their embeddings,
-so a rebuild doesn't call the embedder. Stop the server with `SIGINT` to
-keep restarts fast. Changing `DUXX_VECTOR_INDEX` or `DUXX_TEXT_TOKENIZER`
+so a rebuild doesn't call the embedder. Changing `DUXX_VECTOR_INDEX` or `DUXX_TEXT_TOKENIZER`
 also makes the next start fill the affected index from the rows.
 
 ### Results come back from other keys
@@ -177,9 +189,12 @@ that embedder's dimension.
 ## Metrics look wrong
 
 `duxx_resp_commands_total`, `duxx_resp_command_duration_seconds`,
-`duxx_resp_remembers_total` and `duxx_resp_recalls_total` are not updated
-by the current code, and `duxx_resp_memory_count` refreshes only when a
-new connection is accepted. See [Monitoring](monitoring.md#metrics).
+`duxx_resp_remembers_total` and `duxx_resp_recalls_total` always read 0
+on 0.5.0 and earlier, which never updated them; 0.5.1 counts every
+command. Requests that don't reach a command are counted under fixed
+`cmd` labels such as `(unknown)` and `(invalid)`, not under the name the
+client sent. `duxx_resp_memory_count` refreshes only when a new
+connection is accepted. See [Monitoring](monitoring.md#metrics).
 
 ## Building from source on Windows
 

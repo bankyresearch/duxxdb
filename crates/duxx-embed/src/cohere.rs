@@ -14,13 +14,16 @@
 use crate::Embedder;
 use duxx_core::{Error, Result};
 
-const ENDPOINT: &str = "https://api.cohere.ai/v1/embed";
+/// Default API base URL; override with [`CohereEmbedder::with_base_url`].
+pub const DEFAULT_BASE_URL: &str = "https://api.cohere.ai/v1";
+const PATH: &str = "/embed";
 
 #[derive(Debug, Clone)]
 pub struct CohereEmbedder {
     api_key: String,
     model: String,
     dim: usize,
+    endpoint: String,
     client: reqwest::blocking::Client,
 }
 
@@ -30,8 +33,21 @@ impl CohereEmbedder {
             api_key: api_key.into(),
             model: model.into(),
             dim,
+            endpoint: format!("{DEFAULT_BASE_URL}{PATH}"),
             client: reqwest::blocking::Client::new(),
         }
+    }
+
+    /// Send requests to another Cohere-compatible API, given its base URL
+    /// (for example `http://localhost:8000/v1`). A trailing `/` is ignored.
+    pub fn with_base_url(mut self, base_url: &str) -> Self {
+        self.endpoint = format!("{}{PATH}", base_url.trim_end_matches('/'));
+        self
+    }
+
+    /// The URL embedding requests are sent to.
+    pub fn endpoint(&self) -> &str {
+        &self.endpoint
     }
 
     /// `embed-english-v3.0` — 1024 dim, most common choice.
@@ -63,7 +79,7 @@ impl Embedder for CohereEmbedder {
     fn embed(&self, text: &str) -> Result<Vec<f32>> {
         let resp = self
             .client
-            .post(ENDPOINT)
+            .post(&self.endpoint)
             .bearer_auth(&self.api_key)
             .json(&EmbedRequest {
                 texts: [text],
@@ -99,5 +115,18 @@ impl Embedder for CohereEmbedder {
 
     fn dim(&self) -> usize {
         self.dim
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn base_url_is_configurable() {
+        let e = CohereEmbedder::english_v3("k");
+        assert_eq!(e.endpoint(), format!("{DEFAULT_BASE_URL}/embed"));
+        let e = e.with_base_url("http://localhost:8000/v1/");
+        assert_eq!(e.endpoint(), "http://localhost:8000/v1/embed");
     }
 }

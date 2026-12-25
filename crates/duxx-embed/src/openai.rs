@@ -17,7 +17,9 @@
 use crate::Embedder;
 use duxx_core::{Error, Result};
 
-const ENDPOINT: &str = "https://api.openai.com/v1/embeddings";
+/// Default API base URL; override with [`OpenAIEmbedder::with_base_url`].
+pub const DEFAULT_BASE_URL: &str = "https://api.openai.com/v1";
+const PATH: &str = "/embeddings";
 
 /// OpenAI HTTP embedder.
 #[derive(Debug, Clone)]
@@ -25,6 +27,7 @@ pub struct OpenAIEmbedder {
     api_key: String,
     model: String,
     dim: usize,
+    endpoint: String,
     client: reqwest::blocking::Client,
 }
 
@@ -34,8 +37,21 @@ impl OpenAIEmbedder {
             api_key: api_key.into(),
             model: model.into(),
             dim,
+            endpoint: format!("{DEFAULT_BASE_URL}{PATH}"),
             client: reqwest::blocking::Client::new(),
         }
+    }
+
+    /// Send requests to another OpenAI-compatible API, given its base URL
+    /// (for example `http://localhost:8000/v1`). A trailing `/` is ignored.
+    pub fn with_base_url(mut self, base_url: &str) -> Self {
+        self.endpoint = format!("{}{PATH}", base_url.trim_end_matches('/'));
+        self
+    }
+
+    /// The URL embedding requests are sent to.
+    pub fn endpoint(&self) -> &str {
+        &self.endpoint
     }
 
     /// `text-embedding-3-small` — 1536 dim. Fast and cheap.
@@ -77,7 +93,7 @@ impl Embedder for OpenAIEmbedder {
     fn embed(&self, text: &str) -> Result<Vec<f32>> {
         let resp = self
             .client
-            .post(ENDPOINT)
+            .post(&self.endpoint)
             .bearer_auth(&self.api_key)
             .json(&EmbedRequest {
                 model: &self.model,
@@ -112,5 +128,18 @@ impl Embedder for OpenAIEmbedder {
 
     fn dim(&self) -> usize {
         self.dim
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn base_url_is_configurable() {
+        let e = OpenAIEmbedder::small("k");
+        assert_eq!(e.endpoint(), format!("{DEFAULT_BASE_URL}/embeddings"));
+        let e = e.with_base_url("http://localhost:8000/v1/");
+        assert_eq!(e.endpoint(), "http://localhost:8000/v1/embeddings");
     }
 }

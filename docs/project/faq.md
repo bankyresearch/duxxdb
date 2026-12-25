@@ -51,9 +51,10 @@ Yes, for the RESP server. Generic Redis commands such as `SET`, `GET` and
 `DEL` work, and DuxxDB commands such as `REMEMBER` and `RECALL` are sent as
 raw commands (`execute_command` in redis-py). Two practical notes:
 
-- redis-py 8 and later default to RESP3. A 0.5.0 server answers the
-  RESP3 handshake; against a 0.4.x server it fails, so pass `protocol=2`
-  there. The project's own CI pins `redis>=5.0,<7.0`.
+- redis-py 8 and later default to RESP3. 0.5.1 and later work with that
+  default, and CI runs the live client tests with redis-py 6 and 8.
+  Against older servers pass `protocol=2`: on 0.4.x the handshake fails,
+  and on 0.5.0 any command that returns nil hangs or times out.
 - With authentication on, pass the token as the client's `password`.
 
 See [RESP surface](../surfaces/resp.md) and
@@ -70,9 +71,13 @@ Built into the server (`--embedder` / `DUXX_EMBEDDER`):
 | `openai:text-embedding-3-large` (3072 dimensions) | `OPENAI_API_KEY` |
 | `cohere:embed-english-v3.0` (1024 dimensions) | `COHERE_API_KEY` |
 
-For any other model (local sentence-transformers, Ollama and so on),
-compute the embedding in your application and pass the vector through the
-embedded API, or implement the `Embedder` trait in Rust. Anthropic does not
+Since 0.5.1, `OPENAI_BASE_URL` or `COHERE_BASE_URL` points these at a
+compatible API (a self-hosted server such as vLLM or Ollama, a gateway or
+a proxy), and `DUXX_EMBEDDER_DIM` sets the vector size; see
+[Embeddings](../concepts/embeddings.md#other-endpoints-and-dimensions).
+For any other model, compute the embedding in your application and pass
+the vector through the embedded API, or implement the `Embedder` trait in
+Rust. Anthropic does not
 offer a public embedding API, so pair Claude for generation with one of
 the above for embeddings.
 
@@ -130,8 +135,10 @@ level with `RUST_LOG` (default `info`).
 
 With `dir:` storage and a clean shutdown, the text index and the HNSW dump
 are loaded from disk instead of rebuilt. After a crash or hard kill they
-are rebuilt from the stored rows, which takes longer on large stores. The
-current shutdown handler reacts to `SIGINT` (Ctrl+C); see
+are rebuilt from the stored rows, which takes longer on large stores. A
+clean shutdown is `SIGINT` (Ctrl+C) or `SIGTERM`, which `docker stop`,
+systemd and Kubernetes send; 0.5.0 and earlier handled only `SIGINT`
+(fixed in 0.5.1). See
 [Deployment](../operations/deployment.md#shutdown-signal).
 
 ### How much RAM does it need?

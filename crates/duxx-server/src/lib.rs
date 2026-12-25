@@ -48,7 +48,8 @@ use resp::RespValue;
 use std::sync::Arc;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpListener;
-use tokio::sync::broadcast;
+use tokio_stream::wrappers::{errors::BroadcastStreamRecvError, BroadcastStream};
+use tokio_stream::{StreamExt as _, StreamMap};
 
 pub const SERVER_NAME: &str = "duxxdb";
 pub const SERVER_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -720,11 +721,19 @@ impl Server {
                             self.dispatch_with_auth_state(v, state.is_subscribed(), &mut auth);
                         match action {
                             Response::Reply(value) => {
-                                value.write_to(&mut out);
+                                if auth.resp3() {
+                                    value.write_resp3(&mut out);
+                                } else {
+                                    value.write_to(&mut out);
+                                }
                                 socket.write_all(&out).await?;
                             }
                             Response::CloseAfter(value) => {
-                                value.write_to(&mut out);
+                                if auth.resp3() {
+                                    value.write_resp3(&mut out);
+                                } else {
+                                    value.write_to(&mut out);
+                                }
                                 socket.write_all(&out).await?;
                                 socket.shutdown().await.ok();
                                 return Ok(());
@@ -733,7 +742,7 @@ impl Server {
                                 ack.write_to(&mut out);
                                 socket.write_all(&out).await?;
                                 if state.rx.is_none() {
-                                    state.rx = Some(self.memory.subscribe());
+                                    state.rx = Some(self.subscribe_all());
                                 }
                                 if !state.exact.contains(&channel) {
                                     state.exact.push(channel);
@@ -753,7 +762,7 @@ impl Server {
                                 ack.write_to(&mut out);
                                 socket.write_all(&out).await?;
                                 if state.rx.is_none() {
-                                    state.rx = Some(self.memory.subscribe());
+                                    state.rx = Some(self.subscribe_all());
                                 }
                                 if !state.patterns.contains(&pattern) {
                                     state.patterns.push(pattern);
@@ -799,9 +808,9 @@ impl Server {
                                 return Ok(());
                             }
                         }
-                        recv = rx.recv() => {
+                        recv = rx.next() => {
                             match recv {
-                                Ok(event) => {
+                                Some((_, Ok(event))) => {
                                     let event_channel = event.channel();
                                     // Exact subscriptions: match channel exactly OR by table name
                                     // (so existing `SUBSCRIBE memory` keeps receiving keyed events).
@@ -822,10 +831,10 @@ impl Server {
                                         }
                                     }
                                 }
-                                Err(broadcast::error::RecvError::Lagged(n)) => {
-                                    tracing::warn!(missed = n, "subscriber lagged; events lost");
+                                Some((source, Err(BroadcastStreamRecvError::Lagged(n)))) => {
+                                    tracing::warn!(source, missed = n, "subscriber lagged; events lost");
                                 }
-                                Err(broadcast::error::RecvError::Closed) => {
+                                None => {
                                     state.rx = None;
                                 }
                             }
@@ -877,6 +886,63 @@ impl Server {
     }
 
     fn dispatch_with_auth_state(
+        &self,
+        value: RespValue,
+        subscribed: bool,
+        auth: &mut security::AuthState,
+    ) -> Response {
+        if self.metrics.is_none() {
+            return self.dispatch_checked(value, subscribed, auth);
+        }
+        let command = command_name(&value).unwrap_or_default();
+        let started = std::time::Instant::now();
+        let response = self.dispatch_checked(value, subscribed, auth);
+        self.record_command(&command, &response, started.elapsed());
+        response
+    }
+
+    /// Count one command in the Prometheus metrics: `duxx_resp_commands_total`
+    /// and `duxx_resp_command_duration_seconds` by command, errors, and the
+    /// REMEMBER / RECALL totals. The `cmd` label is the command name only
+    /// for commands the server ran; unknown, unauthenticated and denied
+    /// commands share fixed labels, so clients cannot create unbounded series.
+    fn record_command(&self, command: &str, response: &Response, elapsed: std::time::Duration) {
+        let Some(m) = &self.metrics else {
+            return;
+        };
+        let error = match response {
+            Response::Reply(RespValue::Error(e)) | Response::CloseAfter(RespValue::Error(e)) => {
+                Some(e.as_str())
+            }
+            _ => None,
+        };
+        let label = match error {
+            Some(e) if e.starts_with("ERR unknown command") => "(unknown)",
+            Some(e) if e.starts_with("NOAUTH") => "(unauthenticated)",
+            Some(e) if e.starts_with("NOPERM") => "(denied)",
+            // Rejected before the name is checked, so it may be anything.
+            Some(e) if e.starts_with("ERR can't execute") => "(invalid)",
+            _ if command.is_empty() => "(invalid)",
+            _ => command,
+        };
+        m.commands_total.with_label_values(&[label]).inc();
+        m.command_duration
+            .with_label_values(&[label])
+            .observe(elapsed.as_secs_f64());
+        if error.is_some() {
+            m.errors_total.with_label_values(&["command"]).inc();
+            return;
+        }
+        match command {
+            "REMEMBER" | "REMEMBER.IDEM" | "REMEMBER.META" | "REMEMBER.BATCH" => {
+                m.remembers_total.inc()
+            }
+            "RECALL" | "RECALL.FILTER" => m.recalls_total.inc(),
+            _ => {}
+        }
+    }
+
+    fn dispatch_checked(
         &self,
         value: RespValue,
         subscribed: bool,
@@ -1090,9 +1156,10 @@ impl Server {
 
     /// `HELLO [protover [AUTH user token] [SETNAME name]]`.
     ///
-    /// Clients that ask for protocol 3 expect the reply as a map (redis-py 6+
-    /// does by default). All other replies are RESP2 types, which RESP3 clients
-    /// accept. Pub/sub still uses RESP2 message frames.
+    /// Clients that ask for protocol 3 expect the reply as a map (redis-py 8
+    /// does by default). After `HELLO 3` the connection's nulls are sent as
+    /// RESP3 nulls (`_`); all other replies are RESP2 types, which RESP3
+    /// clients accept. Pub/sub still uses RESP2 message frames.
     fn cmd_hello(&self, args: &[RespValue], auth: &mut security::AuthState) -> Response {
         let proto = match args.get(1) {
             None => 2,
@@ -1131,6 +1198,9 @@ impl Server {
             (RespValue::bulk("role"), RespValue::bulk("master")),
             (RespValue::bulk("modules"), RespValue::Array(vec![])),
         ];
+        if args.get(1).is_some() {
+            auth.set_resp3(proto == 3);
+        }
         Response::Reply(if proto == 3 {
             RespValue::Map(fields)
         } else {
@@ -1573,6 +1643,22 @@ impl Server {
             RespValue::bulk(next_cursor),
             RespValue::Array(items),
         ]))
+    }
+
+    /// One stream of change events from every store: memory, traces,
+    /// prompts, datasets, evals, replay and cost. Pub/sub subscribers read
+    /// from this, so `PSUBSCRIBE prompt.*` sees prompt changes just as
+    /// `PSUBSCRIBE memory.*` sees memory writes.
+    fn subscribe_all(&self) -> ChangeStreams {
+        let mut streams = StreamMap::new();
+        streams.insert("memory", BroadcastStream::new(self.memory.subscribe()));
+        streams.insert("trace", BroadcastStream::new(self.traces.subscribe()));
+        streams.insert("prompt", BroadcastStream::new(self.prompts.subscribe()));
+        streams.insert("dataset", BroadcastStream::new(self.datasets.subscribe()));
+        streams.insert("eval", BroadcastStream::new(self.evals.subscribe()));
+        streams.insert("replay", BroadcastStream::new(self.replays.subscribe()));
+        streams.insert("cost", BroadcastStream::new(self.costs.subscribe()));
+        streams
     }
 
     fn cmd_subscribe(&self, args: &[RespValue]) -> Response {
@@ -3661,10 +3747,13 @@ pub enum Response {
 /// Per-connection subscription state.
 #[derive(Default)]
 struct SubState {
-    rx: Option<broadcast::Receiver<ChangeEvent>>,
+    rx: Option<ChangeStreams>,
     exact: Vec<String>,
     patterns: Vec<String>,
 }
+
+/// Change events from every store, merged (see [`Server::subscribe_all`]).
+type ChangeStreams = StreamMap<&'static str, BroadcastStream<ChangeEvent>>;
 
 impl SubState {
     fn is_subscribed(&self) -> bool {
@@ -3756,6 +3845,93 @@ mod tests {
             | Response::PSubscribe { ack: v, .. }
             | Response::PUnsubscribe { ack: v, .. } => v,
         }
+    }
+
+    #[test]
+    fn metrics_count_commands_latency_remembers_and_recalls() {
+        use prometheus::Encoder;
+        let m = metrics::Metrics::new();
+        let s = Server::new().with_metrics(m.clone());
+        let cmd =
+            |parts: &[&str]| RespValue::Array(parts.iter().map(|p| RespValue::bulk(*p)).collect());
+        s.dispatch(cmd(&["PING"]));
+        s.dispatch(cmd(&["REMEMBER", "alice", "lost my wallet"]));
+        s.dispatch(cmd(&["RECALL", "alice", "wallet", "3"]));
+        s.dispatch(cmd(&["NO.SUCH.COMMAND"]));
+        assert_eq!(m.commands_total.with_label_values(&["PING"]).get(), 1);
+        assert_eq!(m.commands_total.with_label_values(&["REMEMBER"]).get(), 1);
+        assert_eq!(m.commands_total.with_label_values(&["RECALL"]).get(), 1);
+        assert_eq!(m.commands_total.with_label_values(&["(unknown)"]).get(), 1);
+        assert_eq!(m.remembers_total.get(), 1);
+        assert_eq!(m.recalls_total.get(), 1);
+        assert_eq!(m.errors_total.with_label_values(&["command"]).get(), 1);
+        assert_eq!(
+            m.command_duration
+                .with_label_values(&["RECALL"])
+                .get_sample_count(),
+            1
+        );
+        let mut buf = Vec::new();
+        prometheus::TextEncoder::new()
+            .encode(&m.registry.gather(), &mut buf)
+            .unwrap();
+        let text = String::from_utf8(buf).unwrap();
+        assert!(text.contains("duxx_resp_commands_total{cmd=\"REMEMBER\"} 1"));
+        assert!(
+            !text.contains("NO.SUCH.COMMAND"),
+            "unknown names must not become labels"
+        );
+
+        // A subscribed connection's rejected command is not a label either.
+        let mut authed = true;
+        s.dispatch_with_auth(cmd(&["SUBSCRIBED.JUNK"]), true, &mut authed);
+        assert_eq!(m.commands_total.with_label_values(&["(invalid)"]).get(), 1);
+    }
+
+    /// After `HELLO 3`, a nil reply is a RESP3 null that redis-py 8 can read.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn resp3_connection_gets_resp3_nulls() {
+        let server = Server::new();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = format!("{}", listener.local_addr().unwrap());
+        drop(listener);
+        {
+            let s = server.clone();
+            let a = addr.clone();
+            tokio::spawn(async move {
+                let _ = s
+                    .serve_with_shutdown(
+                        &a,
+                        tokio::time::sleep(std::time::Duration::from_secs(10)),
+                        std::time::Duration::from_secs(1),
+                    )
+                    .await;
+            });
+        }
+        let mut conn = None;
+        for _ in 0..100 {
+            if let Ok(c) = tokio::net::TcpStream::connect(&addr).await {
+                conn = Some(c);
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        let mut conn = conn.expect("server did not start");
+        async fn roundtrip(conn: &mut tokio::net::TcpStream, req: &[u8]) -> Vec<u8> {
+            let mut buf = vec![0u8; 4096];
+            conn.write_all(req).await.unwrap();
+            let n = tokio::time::timeout(std::time::Duration::from_secs(5), conn.read(&mut buf))
+                .await
+                .expect("no reply")
+                .unwrap();
+            buf.truncate(n);
+            buf
+        }
+        let nil: &[u8] = b"*2\r\n$15\r\nCOST.GET_BUDGET\r\n$4\r\nacme\r\n";
+        assert_eq!(roundtrip(&mut conn, nil).await, b"$-1\r\n");
+        let hello = roundtrip(&mut conn, b"*2\r\n$5\r\nHELLO\r\n$1\r\n3\r\n").await;
+        assert!(hello.starts_with(b"%"));
+        assert_eq!(roundtrip(&mut conn, nil).await, b"_\r\n");
     }
 
     #[test]
@@ -4670,6 +4846,69 @@ mod tests {
             .write_all(cert.key_pair.serialize_pem().as_bytes())
             .unwrap();
         (dir, cert_path, key_path)
+    }
+
+    /// Pub/sub delivers changes from every store, not only memory writes.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn psubscribe_receives_prompt_events() {
+        let server = Server::new();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = format!("{}", listener.local_addr().unwrap());
+        drop(listener);
+        {
+            let s = server.clone();
+            let a = addr.clone();
+            tokio::spawn(async move {
+                let _ = s
+                    .serve_with_shutdown(
+                        &a,
+                        tokio::time::sleep(std::time::Duration::from_secs(10)),
+                        std::time::Duration::from_secs(1),
+                    )
+                    .await;
+            });
+        }
+        let connect = || async {
+            for _ in 0..100 {
+                if let Ok(c) = tokio::net::TcpStream::connect(&addr).await {
+                    return c;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+            panic!("server did not start");
+        };
+        let mut sub = connect().await;
+        sub.write_all(b"*2\r\n$10\r\nPSUBSCRIBE\r\n$1\r\n*\r\n")
+            .await
+            .unwrap();
+        let mut buf = vec![0u8; 4096];
+        let n = sub.read(&mut buf).await.unwrap();
+        assert!(String::from_utf8_lossy(&buf[..n]).contains("psubscribe"));
+
+        let mut writer = connect().await;
+        writer
+            .write_all(b"*3\r\n$10\r\nPROMPT.PUT\r\n$8\r\ngreeting\r\n$5\r\nhello\r\n")
+            .await
+            .unwrap();
+        let n = writer.read(&mut buf).await.unwrap();
+        assert!(
+            !buf[..n].starts_with(b"-"),
+            "PROMPT.PUT failed: {:?}",
+            &buf[..n]
+        );
+
+        let mut seen = String::new();
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !seen.contains("prompt.greeting") {
+            let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+            let n = tokio::time::timeout(left, sub.read(&mut buf))
+                .await
+                .expect("no prompt event reached the subscriber")
+                .unwrap();
+            seen.push_str(&String::from_utf8_lossy(&buf[..n]));
+        }
+        assert!(seen.contains("pmessage"));
+        assert!(seen.contains(r#""table":"prompt""#));
     }
 
     /// Drive a full RESP-over-TLS round-trip against a `Server` built

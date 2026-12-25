@@ -80,8 +80,18 @@ entries (default 50), groups them by similarity of `input_text`
 10) clusters, each with a representative entry, its members and their
 total cost.
 
-!!! warning "Known issue: clustering uses the inverted score (0.4.3 and 0.5.0)"
-    Like eval failure clustering, it compares `sim_threshold` with the cosine *distance* rather than the similarity, so it groups dissimilar requests and splits near-identical ones. Treat the clusters as unreliable until this is fixed.
+Clusters are sorted by total cost, largest first. Each member has its
+`entry_id`, `cost_usd` and `similarity`: the cosine similarity of its
+`input_text` to the representative's, from 0 to 1 (the representative
+itself is 1.0).
+
+!!! note "Changed in 0.5.1"
+    0.5.0 and earlier compared `sim_threshold` with `1 − similarity`
+    instead of the similarity, and reported that value as the member's
+    `similarity`, so near-identical requests were split and dissimilar
+    ones could be grouped. The default `sim_threshold` (0.7) is
+    unchanged. See
+    [Upgrading](../operations/upgrading.md#upgrading-from-050-to-051).
 
 ## Usage
 
@@ -114,10 +124,9 @@ total cost.
 === "Python (server)"
 
     ```python
-    import json
     from duxxdb.server import ServerClient
 
-    client = ServerClient(url="redis://localhost:6379?protocol=2")
+    client = ServerClient(url="redis://localhost:6379")
     cost = client.cost
     cost.record("acme", "gpt-4o-mini", tokens_in=1200, tokens_out=300, cost_usd=0.0009,
                 input_text="Where is my refund?", metadata={"trace_id": "turn-77"})
@@ -126,18 +135,27 @@ total cost.
     cost.set_budget("acme", "daily", 0.02, warn_pct=0.8)
     print(cost.status("acme"), cost.alerts())
 
-    # aggregate() and cluster_expensive() do not parse the server's reply
-    # correctly in duxxdb 0.4.3 and 0.5.0; read them with the raw client:
-    groups = [json.loads(b) for b in client.raw.execute_command(
-        "COST.AGGREGATE", "model", '{"tenant":"acme"}')]
-    clusters = [json.loads(b) for b in client.raw.execute_command(
-        "COST.CLUSTER_EXPENSIVE", '{"tenant":"acme"}')]
+    for bucket in cost.aggregate("model", {"tenant": "acme"}):
+        print(bucket.key, bucket.count, bucket.total_usd, bucket.mean_usd)
+    for cluster in cost.cluster_expensive(filter={"tenant": "acme"}):
+        print(cluster.total_usd, cluster.representative_input, len(cluster.members))
     ```
 
-    In duxxdb 0.4.3 and 0.5.0, `cost.aggregate()` returns buckets whose
-    `cost_usd` and `entries` are always 0, and `cost.cluster_expensive()`
-    raises `TypeError`, because their dataclasses use different field
-    names from the server's JSON.
+    `aggregate()` returns `CostBucket(key, count, tokens_in, tokens_out,
+    total_usd, mean_usd)` and `cluster_expensive()` returns
+    `CostCluster(representative_entry_id, representative_input,
+    total_usd, members)`. `alerts()` items carry `utilization`
+    (`spent_usd / budget_usd`).
+
+    !!! note "Fixed in 0.5.1"
+        In duxxdb 0.4.3 and 0.5.0 these dataclasses used field names the
+        server doesn't send: `aggregate()` buckets read `cost_usd` and
+        `entries` as 0, and `cluster_expensive()` raised `TypeError`. On
+        those versions, read the replies with
+        `client.raw.execute_command("COST.AGGREGATE", ...)` and
+        `json.loads` each item. The old names (`cost_usd`, `entries`,
+        `representative_id`, `representative_text`, `total_cost_usd`)
+        remain as read-only aliases.
 
 === "RESP"
 

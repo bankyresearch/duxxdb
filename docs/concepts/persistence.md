@@ -24,8 +24,8 @@ By default every DuxxDB store is in memory, and its data is gone when the proces
 
 Use `dir:` in production. It's also the only mode `duxx-snapshot` and `duxx-export` accept, and the only one `duxx-grpc` supports.
 
-!!! warning "Clean shutdown means SIGINT"
-    The servers save the indexes only when stopped with Ctrl+C (SIGINT). SIGTERM, the default for Docker, systemd and Kubernetes, ends the process without saving them, so the next start repairs them from the rows. No rows are lost either way. See [Deployment](../operations/deployment.md).
+!!! note "Clean shutdown"
+    The servers save the indexes when stopped with SIGINT (Ctrl+C) or SIGTERM, the signal Docker, systemd and Kubernetes send, and on Windows with Ctrl+C, Ctrl+Break, console close, logoff or system shutdown. A crash or `SIGKILL` skips the save, so the next start repairs the indexes from the rows. No rows are lost either way. 0.5.0 and earlier saved the indexes only on SIGINT (fixed in 0.5.1). See [Deployment](../operations/deployment.md#shutdown-signal).
 
 ### Layout of a `dir:` store
 

@@ -72,8 +72,19 @@ by size, largest first.
 Record `output_text` on every score if you want clustering to be
 useful.
 
-!!! warning "Known issue: clustering uses the inverted score (0.4.3 and 0.5.0)"
-    The clustering compares the threshold against the cosine *distance* instead of the similarity. So it groups outputs that are at least `sim_threshold` apart and leaves near-identical outputs in separate clusters. In a check against 0.4.3, three identical failure outputs came back as three clusters, and an unrelated output was merged into one of them. Until this is fixed, treat cluster results as unreliable.
+Each member's `similarity` is its cosine similarity to the
+representative's output, from 0 to 1 (the representative itself is 1.0).
+Raise `sim_threshold` for tighter clusters.
+
+!!! note "Changed in 0.5.1"
+    0.5.0 and earlier compared `sim_threshold` with `1 − similarity`
+    instead of the similarity, and reported that value as the member's
+    `similarity`. Identical failure outputs were never grouped, while
+    dissimilar ones could be. From 0.5.1 clustering groups similar
+    outputs as described above. The default `sim_threshold` (0.8) is
+    unchanged. If you tuned the threshold against 0.5.0 results, review
+    it. See
+    [Upgrading](../operations/upgrading.md#upgrading-from-050-to-051).
 
 ## Usage
 
@@ -113,7 +124,7 @@ useful.
     ```python
     from duxxdb.server import ServerClient
 
-    client = ServerClient(url="redis://localhost:6379?protocol=2")
+    client = ServerClient(url="redis://localhost:6379")
     ev = client.evals
     a = ev.start("refunds", 1, "gpt-4o-mini", "exact_match",
                  prompt_name="refund-classifier", prompt_version=3)
