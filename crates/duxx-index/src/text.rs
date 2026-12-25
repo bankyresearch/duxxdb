@@ -272,7 +272,11 @@ impl TextIndex {
             .map_err(|e| Error::Index(format!("tantivy writer: {e}")))?;
         let reader = index
             .reader_builder()
-            .reload_policy(ReloadPolicy::OnCommitWithDelay)
+            // Every read below reloads first. tantivy's own policy adds a thread
+            // that keeps opening `meta.json` to see whether it changed, and on
+            // Windows a commit fails if it comes at that moment: a file that is
+            // open cannot be replaced.
+            .reload_policy(ReloadPolicy::Manual)
             .try_into()
             .map_err(|e| Error::Index(format!("tantivy reader: {e}")))?;
 
@@ -362,6 +366,11 @@ impl TextIndex {
             return Ok(());
         }
         let mut w = self.writer.lock();
+        // Another search may have committed while this one waited. A second
+        // commit would replace `meta.json` while the other one reads it.
+        if self.pending.load(Ordering::SeqCst) == 0 {
+            return Ok(());
+        }
         w.commit()
             .map_err(|e| Error::Index(format!("commit: {e}")))?;
         self.pending.store(0, Ordering::SeqCst);
@@ -596,6 +605,48 @@ mod tests {
                 .unwrap()
                 .as_nanos()
         ))
+    }
+
+    /// On Windows a file cannot be replaced while it is open, and each commit
+    /// replaces `meta.json`. So nothing of ours may read it during a commit.
+    #[test]
+    fn commits_do_not_collide_with_reads() {
+        use parking_lot::RwLock;
+        let dir = temp_dir("collide");
+        // Shared as in `MemoryStore`.
+        let idx = RwLock::new(TextIndex::open(&dir).unwrap());
+        let done = std::sync::atomic::AtomicBool::new(false);
+        let (idx, done) = (&idx, &done);
+        std::thread::scope(|s| {
+            let searchers: Vec<_> = (0..4)
+                .map(|_| {
+                    s.spawn(move || {
+                        while !done.load(Ordering::SeqCst) {
+                            // These commit what is pending, all at once.
+                            idx.read().flush().unwrap();
+                            idx.read().reader.reload().unwrap();
+                        }
+                    })
+                })
+                .collect();
+            let start = std::time::Instant::now();
+            let mut n = 0;
+            // Longer than the half second between the looks of tantivy's own
+            // file watcher.
+            while start.elapsed() < std::time::Duration::from_secs(3)
+                && !searchers.iter().any(|t| t.is_finished())
+            {
+                n += 1;
+                idx.write().insert(n, format!("doc {n}")).unwrap();
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            done.store(true, Ordering::SeqCst);
+            for t in searchers {
+                t.join().unwrap();
+            }
+            assert_eq!(idx.read().len(), n as usize);
+        });
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     fn words_of(text: &str) -> Vec<String> {
