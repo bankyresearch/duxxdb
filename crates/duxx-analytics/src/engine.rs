@@ -1,0 +1,609 @@
+use crate::catalog::{Catalogs, RegisteredTable, Registry, Visible, CATALOG};
+use crate::memory::{self, Budget};
+use crate::name::DEFAULT_SCHEMA;
+use crate::query::{CancelHandle, Message, Query, Running, Stop};
+use crate::search::{SearchFunction, SearchSource, SEARCH};
+use crate::store::{ReadOnlyStore, TableStores, SCHEME};
+use crate::{statement, AccessPolicy, Error, Name, Result};
+use arrow::datatypes::SchemaRef;
+use datafusion::datasource::file_format::parquet::ParquetFormat;
+use datafusion::datasource::listing::{
+    ListingOptions, ListingTable, ListingTableConfig, ListingTableUrl,
+};
+use datafusion::error::DataFusionError;
+use datafusion::execution::disk_manager::{DiskManagerBuilder, DiskManagerMode};
+use datafusion::execution::memory_pool::{FairSpillPool, GreedyMemoryPool, MemoryPool};
+use datafusion::execution::object_store::ObjectStoreRegistry;
+use datafusion::execution::runtime_env::{RuntimeEnv, RuntimeEnvBuilder};
+use datafusion::execution::{FunctionRegistry, SessionState, SessionStateBuilder};
+use datafusion::physical_plan::{execute_stream, SendableRecordBatchStream};
+use datafusion::prelude::SessionConfig;
+use futures::StreamExt;
+use object_store::local::LocalFileSystem;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, RwLock};
+use std::time::Duration;
+use tokio::runtime::Runtime;
+use tokio::sync::{mpsc, oneshot, OwnedSemaphorePermit, Semaphore};
+use tokio::time::Instant;
+use tokio_util::sync::CancellationToken;
+use url::Url;
+
+/// What an engine may use.
+#[derive(Debug, Clone)]
+pub struct Limits {
+    /// Memory for sorting, grouping, joining, search results and values that
+    /// functions build, shared by all running queries. A query that needs more
+    /// fails with [`Error::MemoryLimit`]. File buffers, cached file footers
+    /// and many small values come on top.
+    ///
+    /// Also sets the widest literal, and the widest value that can enter a
+    /// join: this divided by 8192, so 128 KiB by default.
+    pub memory_bytes: usize,
+    /// Threads that compute, shared by all running queries. File reads and
+    /// searches wait on a second set of the same size.
+    pub threads: usize,
+    /// Queries that may run at once. More wait their turn, in the order they
+    /// came; [`Session::query`] returns once the turn has come. Waiting counts
+    /// towards `time` and can be cancelled.
+    ///
+    /// A query keeps its place until its rows are read or it is dropped. So a
+    /// caller that holds this many unfinished results and asks for another
+    /// waits for itself, and without a time limit forever.
+    pub queries: usize,
+    /// Longest time from the call to the last row being read, including time
+    /// the caller spends between rows. `None` for no limit.
+    pub time: Option<Duration>,
+    /// Largest `k` that SQL may ask of `search`.
+    pub search_rows: usize,
+    /// Where large sorts, groupings and joins may write temporary files.
+    /// `None`, the default, means the engine never writes to disk.
+    pub spill: Option<Spill>,
+}
+
+/// Permission to use disk space for temporary files.
+#[derive(Debug, Clone)]
+pub struct Spill {
+    pub directory: PathBuf,
+    pub max_bytes: u64,
+}
+
+impl Default for Limits {
+    /// 1 GiB, up to 4 threads, 16 queries at once, 30 seconds, 1000 search
+    /// rows, no disk.
+    fn default() -> Self {
+        let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+        Self {
+            memory_bytes: 1 << 30,
+            threads: cores.min(4),
+            queries: 16,
+            time: Some(Duration::from_secs(30)),
+            search_rows: 1000,
+            spill: None,
+        }
+    }
+}
+
+/// A read-only SQL engine with its own threads and memory limit.
+///
+/// Cheap to clone; clones share everything. It works from any async runtime.
+#[derive(Clone)]
+pub struct Engine {
+    inner: Arc<Inner>,
+}
+
+struct Inner {
+    limits: Limits,
+    registry: RwLock<Arc<Registry>>,
+    stores: Arc<TableStores>,
+    next_store: AtomicU64,
+    env: Arc<RuntimeEnv>,
+    /// Functions, settings and optimiser rules; no tables.
+    base: SessionState,
+    /// For memory that DataFusion does not count.
+    budget: Budget,
+    active: Arc<AtomicUsize>,
+    /// One permit for each query that may run.
+    places: Arc<Semaphore>,
+    /// Where queries compute.
+    workers: Threads,
+    /// Watches clocks and cancel handles on a thread of its own, so that a
+    /// limit still fires when every worker is busy.
+    watcher: Threads,
+}
+
+/// A runtime that can be dropped anywhere, including on an async thread.
+struct Threads(Option<Runtime>);
+
+impl Threads {
+    fn start(name: &str, workers: usize, blocking: usize) -> Result<Self> {
+        tokio::runtime::Builder::new_multi_thread()
+            .thread_name(name)
+            .worker_threads(workers)
+            .max_blocking_threads(blocking)
+            .thread_stack_size(statement::STACK_BYTES)
+            .enable_time()
+            .build()
+            .map(|r| Self(Some(r)))
+            .map_err(|e| Error::Setup(format!("could not start engine threads: {e}")))
+    }
+
+    fn get(&self) -> &Runtime {
+        self.0.as_ref().expect("runtime is only taken on drop")
+    }
+}
+
+impl Drop for Threads {
+    fn drop(&mut self) {
+        if let Some(runtime) = self.0.take() {
+            runtime.shutdown_background();
+        }
+    }
+}
+
+impl Engine {
+    pub fn new(limits: Limits) -> Result<Self> {
+        if [
+            limits.threads,
+            limits.queries,
+            limits.memory_bytes,
+            limits.search_rows,
+        ]
+        .contains(&0)
+        {
+            return Err(Error::Setup("limits must be greater than zero".into()));
+        }
+        let stores = Arc::new(TableStores::default());
+        let disk = DiskManagerBuilder::default();
+        let (pool, disk): (Arc<dyn MemoryPool>, _) = match &limits.spill {
+            Some(spill) => (
+                Arc::new(FairSpillPool::new(limits.memory_bytes)),
+                disk.with_mode(DiskManagerMode::Directories(vec![spill.directory.clone()]))
+                    .with_max_temp_directory_size(spill.max_bytes),
+            ),
+            None => (
+                Arc::new(GreedyMemoryPool::new(limits.memory_bytes)),
+                disk.with_mode(DiskManagerMode::Disabled),
+            ),
+        };
+        let env = RuntimeEnvBuilder::new()
+            .with_memory_pool(pool.clone())
+            .with_disk_manager_builder(disk)
+            .with_object_store_registry(stores.clone())
+            // List folders afresh for every query, so new files are seen.
+            .with_object_list_cache_limit(0)
+            .build_arc()
+            .map_err(setup)?;
+
+        let mut config = SessionConfig::new()
+            .with_target_partitions(limits.threads)
+            .with_default_catalog_and_schema(CATALOG, DEFAULT_SCHEMA)
+            .with_create_default_catalog_and_schema(false)
+            // Ours, in `catalog.rs`, shows less than the built-in one.
+            .with_information_schema(false);
+        // Data in subfolders must not go missing without a word.
+        config
+            .options_mut()
+            .execution
+            .listing_table_ignore_subdirectory = false;
+        let budget = Budget::new(pool, limits.memory_bytes, config.batch_size());
+        let mut base = SessionStateBuilder::new_with_default_features()
+            .with_config(config)
+            .with_runtime_env(env.clone())
+            .build();
+        // Arguments of table functions are computed while planning, so the
+        // functions found by name must be guarded too.
+        let functions: Vec<_> = base.scalar_functions().values().cloned().collect();
+        for function in functions {
+            base.register_udf(memory::guard(function, &budget))
+                .map_err(setup)?;
+        }
+
+        Ok(Self {
+            inner: Arc::new(Inner {
+                workers: Threads::start("duxx-analytics", limits.threads, limits.threads)?,
+                watcher: Threads::start("duxx-analytics-watch", 1, 1)?,
+                registry: RwLock::default(),
+                next_store: AtomicU64::new(1),
+                active: Arc::default(),
+                places: Arc::new(Semaphore::new(limits.queries.min(Semaphore::MAX_PERMITS))),
+                limits,
+                stores,
+                env,
+                base,
+                budget,
+            }),
+        })
+    }
+
+    pub fn limits(&self) -> &Limits {
+        &self.inner.limits
+    }
+
+    /// Make a Parquet file, or every `.parquet` file in and below a folder,
+    /// readable as the table `name`.
+    ///
+    /// The columns are fixed now, from the files present; files added to a
+    /// folder later are read by the next query. Links inside a folder are
+    /// followed, so only register folders whose content you control.
+    pub async fn register_parquet(&self, name: &str, path: impl AsRef<Path>) -> Result<()> {
+        let name = Name::parse(name)?;
+        if self.registry().tables.contains_key(&name) {
+            return Err(taken(&name));
+        }
+        let host = format!("t{}", self.inner.next_store.fetch_add(1, Ordering::Relaxed));
+        let table = self.open_parquet(&host, path.as_ref()).await;
+        let result = table.and_then(|provider| {
+            self.change(|registry| {
+                if registry.tables.contains_key(&name) {
+                    return Err(taken(&name));
+                }
+                let store = host.clone();
+                registry
+                    .tables
+                    .insert(name.clone(), RegisteredTable { provider, store });
+                Ok(())
+            })
+        });
+        if result.is_err() {
+            self.inner.stores.remove(&host);
+        }
+        result
+    }
+
+    async fn open_parquet(&self, host: &str, path: &Path) -> Result<Arc<ListingTable>> {
+        let problem = |why: String| Error::Setup(format!("{}: {why}", path.display()));
+        let full = std::fs::canonicalize(path).map_err(|e| problem(e.to_string()))?;
+        let mut url = Url::parse(&format!("{SCHEME}://{host}/")).expect("a valid address");
+        let (root, only, extension) = if full.is_dir() {
+            (full.as_path(), None, ".parquet")
+        } else {
+            let (Some(root), Some(file)) = (full.parent(), full.file_name()) else {
+                return Err(problem("not a file or folder".into()));
+            };
+            let file = file
+                .to_str()
+                .ok_or_else(|| problem("the file name is not valid Unicode".into()))?;
+            url.path_segments_mut()
+                .expect("the address has a path")
+                .pop_if_empty()
+                .push(file);
+            let only = object_store::path::Path::from_url_path(url.path())
+                .map_err(|e| problem(e.to_string()))?;
+            (root, Some(only), "")
+        };
+        let files = LocalFileSystem::new_with_prefix(root).map_err(|e| problem(e.to_string()))?;
+        self.inner
+            .stores
+            .register_store(&url, Arc::new(ReadOnlyStore::new(Arc::new(files), only)));
+
+        let options =
+            ListingOptions::new(Arc::new(ParquetFormat::default())).with_file_extension(extension);
+        let address = ListingTableUrl::try_new(url, None).map_err(setup)?;
+        let state = self.inner.base.clone();
+        let statistics = self.inner.env.cache_manager.get_file_statistic_cache();
+        let open = async move {
+            let schema = options.infer_schema(&state, &address).await?;
+            let config = ListingTableConfig::new(address)
+                .with_listing_options(options)
+                .with_schema(schema);
+            Ok::<_, DataFusionError>(ListingTable::try_new(config)?.with_cache(statistics))
+        };
+        let table = self.inner.workers.get().spawn(open).await;
+        let table = table
+            .map_err(|_| Error::Internal)?
+            .map_err(|e| problem(format!("not readable as Parquet: {e}")))?;
+        if datafusion::catalog::TableProvider::schema(&table)
+            .fields()
+            .is_empty()
+        {
+            return Err(problem("no .parquet files with columns found".into()));
+        }
+        Ok(Arc::new(table))
+    }
+
+    /// Make a memory store searchable from SQL as `search('name', ...)`.
+    pub fn register_search(&self, name: &str, source: SearchSource) -> Result<()> {
+        let name = Name::parse(name)?;
+        self.change(|registry| {
+            if registry.searches.contains_key(&name) {
+                return Err(taken(&name));
+            }
+            registry.searches.insert(name, source);
+            Ok(())
+        })
+    }
+
+    /// Forget a table. Returns whether it was registered. Files are left
+    /// alone. Queries already running over it may fail.
+    pub fn deregister_table(&self, name: &str) -> Result<bool> {
+        let name = Name::parse(name)?;
+        let removed = self.change(|registry| Ok(registry.tables.remove(&name)))?;
+        if let Some(table) = &removed {
+            self.inner.stores.remove(&table.store);
+        }
+        Ok(removed.is_some())
+    }
+
+    /// Forget a search source. Returns whether it was registered.
+    pub fn deregister_search(&self, name: &str) -> Result<bool> {
+        let name = Name::parse(name)?;
+        self.change(|registry| Ok(registry.searches.remove(&name).is_some()))
+    }
+
+    /// Open a session that sees what `policy` allows. It has no agent key, so
+    /// it cannot search until [`Session::with_agent_key`] sets one.
+    pub fn session(&self, policy: Arc<dyn AccessPolicy>) -> Session {
+        Session {
+            engine: self.clone(),
+            policy,
+            agent_key: None,
+        }
+    }
+
+    /// Queries whose work has begun and not ended yet. Those waiting for their
+    /// turn are not included.
+    pub fn active_queries(&self) -> usize {
+        self.inner.active.load(Ordering::SeqCst)
+    }
+
+    /// Bytes counted against [`Limits::memory_bytes`] right now.
+    pub fn memory_in_use(&self) -> usize {
+        self.inner.env.memory_pool.reserved()
+    }
+
+    fn registry(&self) -> Arc<Registry> {
+        self.inner.registry.read().expect("registry lock").clone()
+    }
+
+    fn change<T>(&self, f: impl FnOnce(&mut Registry) -> Result<T>) -> Result<T> {
+        let mut current = self.inner.registry.write().expect("registry lock");
+        let mut next = Registry::clone(&current);
+        let out = f(&mut next)?;
+        *current = Arc::new(next);
+        Ok(out)
+    }
+}
+
+impl std::fmt::Debug for Engine {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Engine")
+            .field("limits", &self.inner.limits)
+            .finish_non_exhaustive()
+    }
+}
+
+fn setup(e: DataFusionError) -> Error {
+    Error::Setup(e.strip_backtrace())
+}
+
+fn taken(name: &Name) -> Error {
+    Error::Setup(format!("'{name}' is already registered"))
+}
+
+/// One caller's view of an engine: an access policy and an agent key, both
+/// set by the host. Nothing in the SQL text can change either.
+#[derive(Clone)]
+pub struct Session {
+    engine: Engine,
+    policy: Arc<dyn AccessPolicy>,
+    agent_key: Option<Arc<str>>,
+}
+
+impl Session {
+    /// Let this session search the memories stored under `key`, and only
+    /// those. The key is matched exactly, as in `MemoryStore::recall`.
+    pub fn with_agent_key(mut self, key: impl Into<Arc<str>>) -> Self {
+        self.agent_key = Some(key.into());
+        self
+    }
+
+    /// Tables this session can read.
+    pub fn tables(&self) -> Vec<Name> {
+        self.visible().table_names().cloned().collect()
+    }
+
+    /// Sources this session can pass to `search`.
+    pub fn search_sources(&self) -> Vec<Name> {
+        self.visible().search_names().cloned().collect()
+    }
+
+    /// Plan a read-only statement and start running it.
+    pub async fn query(&self, sql: &str) -> Result<Query> {
+        self.query_with(sql, &CancelHandle::new()).await
+    }
+
+    /// Like [`Session::query`], and stop when `cancel` says so, even while
+    /// the statement is still being planned.
+    pub async fn query_with(&self, sql: &str, cancel: &CancelHandle) -> Result<Query> {
+        let inner = &self.engine.inner;
+        let deadline = inner
+            .limits
+            .time
+            .and_then(|limit| Instant::now().checked_add(limit));
+
+        let stop = Stop::default();
+        let done = CancellationToken::new();
+        let (planned, plan) = oneshot::channel();
+        // One batch waits while the caller handles another; then the query
+        // pauses instead of piling up rows.
+        let (messages, received) = mpsc::channel(1);
+        let task = inner.workers.get().spawn(run(
+            self.state(),
+            inner.budget.clone(),
+            sql.to_string(),
+            [stop.token(), done.clone()],
+            inner.places.clone(),
+            inner.active.clone(),
+            planned,
+            messages,
+        ));
+        let running = Running {
+            task: task.abort_handle(),
+            done: done.clone(),
+        };
+        inner
+            .watcher
+            .get()
+            .spawn(watch(deadline, cancel.0.clone(), done, stop.clone(), task));
+
+        let schema = tokio::select! {
+            biased;
+            _ = stop.wait() => return Err(stop.reason().unwrap_or(Error::Internal)),
+            // The sender is dropped without a word only if planning panicked
+            // or the watcher ended it.
+            schema = plan => match schema {
+                Ok(schema) => schema?,
+                Err(_) => return Err(stop.reason().unwrap_or(Error::Internal)),
+            },
+        };
+        Ok(Query {
+            schema,
+            messages: received,
+            stopped: Box::pin(stop.wait()),
+            stop,
+            running: Some(running),
+            _engine: inner.clone(),
+        })
+    }
+
+    fn visible(&self) -> Visible {
+        Visible {
+            registry: self.engine.registry(),
+            policy: self.policy.clone(),
+        }
+    }
+
+    /// DataFusion's state for one query, holding only what the policy allows.
+    fn state(&self) -> SessionState {
+        let visible = self.visible();
+        let mut state = self.engine.inner.base.clone();
+        state.register_catalog_list(Arc::new(Catalogs(visible.clone())));
+        state.register_udtf(
+            SEARCH,
+            Arc::new(SearchFunction {
+                visible,
+                agent_key: self.agent_key.clone(),
+                max_rows: self.engine.inner.limits.search_rows,
+            }),
+        );
+        state.mark_start_execution();
+        state
+    }
+}
+
+impl std::fmt::Debug for Session {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Session")
+    }
+}
+
+/// Counts a query, and keeps its place, for as long as its work exists.
+struct Active {
+    count: Arc<AtomicUsize>,
+    _place: OwnedSemaphorePermit,
+}
+
+impl Active {
+    fn new(count: Arc<AtomicUsize>, place: OwnedSemaphorePermit) -> Self {
+        count.fetch_add(1, Ordering::SeqCst);
+        Self {
+            count,
+            _place: place,
+        }
+    }
+}
+
+impl Drop for Active {
+    fn drop(&mut self) {
+        self.count.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+#[allow(clippy::too_many_arguments)] // all of it moves into the task
+async fn run(
+    state: SessionState,
+    budget: Budget,
+    sql: String,
+    stopped: [CancellationToken; 2],
+    places: Arc<Semaphore>,
+    count: Arc<AtomicUsize>,
+    planned: oneshot::Sender<Result<SchemaRef>>,
+    messages: mpsc::Sender<Message>,
+) {
+    // Planning uses a thread too, so it waits as well. The watcher ends this
+    // task, and with it the wait, on a timeout or a cancel.
+    let Ok(place) = places.acquire_owned().await else {
+        return; // never closed
+    };
+    let _active = Active::new(count, place);
+    let mut rows = match start(&state, &budget, &sql, stopped).await {
+        Ok(rows) => rows,
+        Err(e) => {
+            let _ = planned.send(Err(e));
+            return;
+        }
+    };
+    if planned.send(Ok(rows.schema())).is_err() {
+        return;
+    }
+    while let Some(batch) = rows.next().await {
+        let (message, failed) = match batch {
+            Ok(batch) => {
+                memory::hand_over(&batch);
+                (Message::Batch(batch), false)
+            }
+            Err(e) => (Message::Failed(e.into()), true),
+        };
+        if messages.send(message).await.is_err() || failed {
+            return;
+        }
+    }
+    let _ = messages.send(Message::End).await;
+}
+
+/// Statements are only ever planned and run as plans. DataFusion's own entry
+/// points, which also carry out `CREATE`, `SET` and the like, are not used.
+async fn start(
+    state: &SessionState,
+    budget: &Budget,
+    sql: &str,
+    stopped: [CancellationToken; 2],
+) -> Result<SendableRecordBatchStream> {
+    let statement = statement::parse(sql)?;
+    let plan = state.statement_to_plan(statement).await?;
+    statement::check_plan(&plan)?;
+    let plan = memory::guard_plan(plan, budget)?;
+    let plan = memory::guard_optimized(state.optimize(&plan)?, budget)?;
+    let plan = memory::stoppable_joins(plan, stopped)?;
+    let plan = state
+        .query_planner()
+        .create_physical_plan(&plan, state)
+        .await?;
+    let plan = memory::check_widths(plan, budget)?;
+    Ok(execute_stream(plan, state.task_ctx())?)
+}
+
+async fn watch(
+    deadline: Option<Instant>,
+    cancel: CancellationToken,
+    done: CancellationToken,
+    stop: Stop,
+    task: tokio::task::JoinHandle<()>,
+) {
+    let late = async {
+        match deadline {
+            Some(at) => tokio::time::sleep_until(at).await,
+            None => std::future::pending().await,
+        }
+    };
+    let reason = tokio::select! {
+        biased;
+        _ = done.cancelled() => return,
+        _ = cancel.cancelled() => Error::Cancelled,
+        _ = late => Error::Timeout,
+    };
+    stop.set(reason);
+    task.abort();
+}

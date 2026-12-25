@@ -9,6 +9,7 @@ copyright: Copyright &copy; DuxxDB Contributors — Apache-2.0
 docs_dir: docs
 
 exclude_docs: |
+  /ANALYTICS_ENGINE.md
   /ARCHITECTURE.md
   /BENCHMARKS.md
   /DRAGONFLY_COMPARISON.md

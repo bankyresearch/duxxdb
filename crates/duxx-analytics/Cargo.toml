@@ -1,0 +1,47 @@
+[package]
+name = "duxx-analytics"
+description = "Experimental read-only SQL engine for DuxxDB: Parquet tables joined with hybrid memory search."
+version.workspace = true
+edition.workspace = true
+# Higher than the workspace floor because DataFusion needs it. No other crate
+# depends on this one, so the floor of the memory store is unchanged.
+rust-version = "1.95"
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+duxx-memory.workspace = true
+# `pool` lets values count towards the memory limit while they exist.
+arrow = { workspace = true, features = ["pool"] }
+arrow-buffer = { version = "60", features = ["pool"] }
+# Only what read-only SQL over Parquet needs. Left out: Avro, compressed
+# CSV/JSON, hashing and encoding functions, plan serialisation.
+# `recursive_protection` keeps deeply nested SQL from overflowing the stack.
+datafusion = { version = "56", default-features = false, features = [
+    "sql",
+    "parquet",
+    "nested_expressions",
+    "datetime_expressions",
+    "regex_expressions",
+    "string_expressions",
+    "unicode_expressions",
+    "recursive_protection",
+] }
+async-trait = "0.1"
+bytes.workspace = true
+futures.workspace = true
+object_store = { version = "0.14", default-features = false, features = ["fs"] }
+thiserror.workspace = true
+tokio.workspace = true
+tokio-util = { version = "0.7", default-features = false }
+tracing.workspace = true
+url = "2"
+
+[dev-dependencies]
+parquet.workspace = true
+tempfile.workspace = true
+
+[[bench]]
+name = "overhead"
+harness = false

@@ -36,7 +36,10 @@ pub const DEFAULT_RRF_K: f32 = 60.0;
 /// Reciprocal Rank Fusion over multiple ranked lists.
 ///
 /// Input: vector of ranked `(id, _score)` lists, each in descending relevance.
-/// Output: top-`top_n` fused `RecallHit`s, descending by fused score.
+/// Output: top-`top_n` fused `RecallHit`s, descending by fused score. Equal
+/// scores (common: rank `i` in one list ties with rank `i` in the other) are
+/// ordered by ascending id, so the same inputs always give the same order and
+/// the same rows at the cut-off.
 pub fn rrf_fuse(rankings: Vec<Vec<(u64, f32)>>, k: f32, top_n: usize) -> Vec<RecallHit> {
     let mut scores: HashMap<u64, f32> = HashMap::new();
     for ranking in rankings {
@@ -52,6 +55,7 @@ pub fn rrf_fuse(rankings: Vec<Vec<(u64, f32)>>, k: f32, top_n: usize) -> Vec<Rec
         b.score
             .partial_cmp(&a.score)
             .unwrap_or(std::cmp::Ordering::Equal)
+            .then(a.id.cmp(&b.id))
     });
     out.truncate(top_n);
     out
@@ -141,6 +145,20 @@ mod tests {
         let b = vec![(3u64, 1.0), (1, 0.8), (4, 0.2)];
         let fused = rrf_fuse(vec![a, b], 60.0, 10);
         assert_eq!(fused[0].id, 1);
+    }
+
+    #[test]
+    fn rrf_orders_equal_scores_by_id() {
+        // Every id is in one list only, so ids tie in pairs.
+        let a: Vec<(u64, f32)> = (0..20).map(|i| (i * 2 + 1, 1.0)).collect();
+        let b: Vec<(u64, f32)> = (0..20).map(|i| (i * 2, 1.0)).collect();
+        for _ in 0..20 {
+            let ids: Vec<u64> = rrf_fuse(vec![a.clone(), b.clone()], 60.0, 7)
+                .iter()
+                .map(|h| h.id)
+                .collect();
+            assert_eq!(ids, vec![0, 1, 2, 3, 4, 5, 6]);
+        }
     }
 
     #[test]
