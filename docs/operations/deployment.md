@@ -71,7 +71,7 @@ Generate a token with `openssl rand -hex 32`.
     multi-arch (amd64 and arm64) image for each release tag to
     `ghcr.io/bankyresearch/duxxdb:<tag>` and moves `:latest`. The compose
     file and Kubernetes manifest default to
-    `ghcr.io/bankyresearch/duxxdb:v0.5.0` (files from the v0.5.0 tag and
+    `ghcr.io/bankyresearch/duxxdb:v0.5.1` (files from the v0.5.0 tag and
     earlier still name `v0.2.2`). Set `DUXX_IMAGE` (Compose) or edit the
     `image:` line (Kubernetes) to the release you have tested, rather
     than `latest`.
@@ -236,13 +236,13 @@ journalctl -u duxxdb -f
 ## Debian package (.deb)
 
 Each release publishes an amd64 package, for example
-`duxx-server_0.5.0-1_amd64.deb` on the
-[v0.5.0 release page](https://github.com/bankyresearch/duxxdb/releases/tag/v0.5.0).
-Verify it against `duxxdb-v0.5.0-SHA256SUMS` before installing.
+`duxx-server_0.5.1-1_amd64.deb` on the
+[v0.5.1 release page](https://github.com/bankyresearch/duxxdb/releases/tag/v0.5.1).
+Verify it against `duxxdb-v0.5.1-SHA256SUMS` before installing.
 
 ```bash
-sha256sum -c --ignore-missing duxxdb-v0.5.0-SHA256SUMS
-sudo apt install ./duxx-server_0.5.0-1_amd64.deb
+sha256sum -c --ignore-missing duxxdb-v0.5.1-SHA256SUMS
+sudo apt install ./duxx-server_0.5.1-1_amd64.deb
 ```
 
 The package:

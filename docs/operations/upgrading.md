@@ -163,7 +163,7 @@ stop. If you worked around these classes with
   them the embedders behave as before. See
   [Embeddings](../concepts/embeddings.md#other-endpoints-and-dimensions).
 - The packaged Compose file and Kubernetes manifest default to the
-  `v0.5.0` image instead of `v0.2.2`. Set the image to the release you
+  `v0.5.1` image instead of `v0.2.2`. Set the image to the release you
   deploy.
 
 ## Upgrading from 0.4.x to 0.5.0

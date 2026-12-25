@@ -35,7 +35,7 @@ You can embed it in a Python, Rust or Node program, or run it as a server that s
 
 ## Before you rely on it
 
-DuxxDB is young software (0.5.0). The docs mark known issues where they matter. The most important:
+DuxxDB is young software (0.5.1). The docs mark known issues where they matter. The most important:
 
 - **Memory keys scope recall, not access.** Since 0.5.0, recall returns only memories stored under the key you pass. In 0.4.x and earlier it searched every key. Any client that can read can still pass any key, so use separate stores for tenants that must not see each other's data.
 - **Persistence is opt-in.** Servers keep everything in memory unless you pass `--storage dir:<path>`. Since 0.5.0 that also persists traces, prompts, datasets, evals, replay and cost under `<path>/phase7`. Sessions and documents are never persisted.

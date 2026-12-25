@@ -87,17 +87,17 @@ Grouped by the internal phase names used in the legacy roadmap.
 - A compact vector index (`DUXX_VECTOR_INDEX=compact`) and a packed lean
   row map. See the [Changelog](changelog.md#v050-2026-12-10).
 
-**Unreleased, planned for 0.5.1**
+**0.5.1 (released 2026-12-23)**
 
 - Fixes: search and clustering scores report similarity
   (higher is closer); `SIGTERM` triggers the graceful shutdown; the
   per-command metrics are updated; pub/sub delivers every store's
   events; `ServerClient` cost and replay dataclasses match the server.
-  See the [Changelog](changelog.md#unreleased-051).
+  See the [Changelog](changelog.md#v051-2026-12-23).
 
 ## Proposed
 
-There are no open feature proposals at the time of the 0.5.0 release.
+There are no open feature proposals at the time of the 0.5.1 release.
 Two earlier proposals were closed without being merged: a local embedder
 (multilingual-e5-small) with a cross-encoder re-ranker built on Candle
 (PR 64), and ranking fields for web-search workloads (PR 68).
