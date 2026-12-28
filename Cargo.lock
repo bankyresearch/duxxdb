@@ -1725,6 +1725,7 @@ dependencies = [
  "arrow-buffer",
  "async-trait",
  "bytes",
+ "chrono",
  "datafusion",
  "duxx-memory",
  "futures",

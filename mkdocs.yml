@@ -22,6 +22,7 @@ exclude_docs: |
   /PROJECT_OVERVIEW.md
   /ROADMAP.md
   /SETUP.md
+  /TIME_FUNCTIONS.md
   /UAT_GUIDE.md
   /USER_GUIDE.md
   /V0_2_0_PLAN.md

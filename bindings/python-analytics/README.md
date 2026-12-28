@@ -76,6 +76,21 @@ example with an index; the engine checks them again, so ignoring them is
 always right. Errors in the function go to the `duxxdb_analytics` logger; the
 query raises `StorageError` without their text.
 
+## Time series
+
+```python
+bars = pa.table(session.query("""
+    SELECT symbol, bucket, open(bar), high(bar), low(bar), close(bar), volume(bar)
+    FROM (SELECT symbol, time_bucket('5 minutes', time) AS bucket,
+                 candlestick_agg(time, price, size) AS bar
+          FROM ticks GROUP BY symbol, bucket)
+    ORDER BY symbol, bucket"""))
+```
+
+There are also `time_bucket_gapfill` with `locf` and `interpolate`, `ASOF JOIN`,
+`first`, `last`, `returns`, `log_returns` and `drawdown`. See
+[the description of all of them](../../docs/TIME_FUNCTIONS.md).
+
 ## Errors
 
 All are subclasses of `AnalyticsError`: `SetupError`, `RefusedError` (not a

@@ -334,6 +334,8 @@ enum Growth {
     ArraySubstitute,
     /// A format string: a few letters can stand for a long text.
     Format,
+    /// The buckets between two times.
+    Buckets,
 }
 
 /// Functions not named here get the last arm. The test
@@ -349,6 +351,7 @@ fn growth(name: &str) -> Growth {
         "replace" | "regexp_replace" => Growth::Substitute,
         "array_replace" | "array_replace_n" | "array_replace_all" => Growth::ArraySubstitute,
         "to_char" => Growth::Format,
+        crate::time::GRID => Growth::Buckets,
         // One value of 16 bytes or more for each byte of text.
         "string_to_array" | "regexp_match" => Growth::Times(24),
         // The separator goes between all other arguments.
@@ -541,6 +544,9 @@ impl Growth {
                 .collect(),
             Growth::ArraySubstitute => (0..rows)
                 .map(|r| (s.width(0, r) / PER_VALUE + 1).saturating_mul(s.width(2, r) + PER_VALUE))
+                .collect(),
+            Growth::Buckets => (crate::time::most_buckets(args, rows)?.into_iter())
+                .map(|n| n.saturating_mul(PER_VALUE))
                 .collect(),
             Growth::Format => (0..rows).map(|r| s.text(1, r).saturating_mul(40)).collect(),
         };

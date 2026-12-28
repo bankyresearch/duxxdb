@@ -122,6 +122,12 @@ that uses it.
   arguments of a table function, such as `generate_series`, they are worked out
   once, when the view is registered.
 
+## Time series
+
+There are functions for time buckets, empty buckets, price bars, returns and
+drawdown, and `ASOF JOIN` matches rows by time. They are described in
+[TIME_FUNCTIONS.md](TIME_FUNCTIONS.md).
+
 ## Access
 
 A session has an `AccessPolicy` and an agent key. The host sets both; SQL has no

@@ -5,8 +5,11 @@ import ctypes
 import gc
 import logging
 import math
+import re
 import threading
 import time
+from datetime import datetime, timedelta
+from pathlib import Path
 
 import duxxdb_analytics as da
 import pyarrow as pa
@@ -366,3 +369,64 @@ def test_python_rows_with_many_threads(engine):
     next(rows)
     del rows
     until_idle(engine)
+
+
+# ------------------------------------------------------------ time series
+
+GUIDE = Path(__file__).parents[3] / "docs" / "TIME_FUNCTIONS.md"
+EXAMPLES = re.findall(r"```sql\n(.*?)```", GUIDE.read_text(encoding="utf-8"), re.DOTALL)
+
+
+@pytest.fixture
+def market():
+    def at(second):
+        return datetime(2024, 1, 2, 9) + timedelta(seconds=second)
+
+    ticks = pa.table({
+        "symbol": ["INFY", "INFY", "INFY", "INFY", "TCS"],
+        "time": pa.array([at(0), at(30), at(30), at(200), at(70)], pa.timestamp("us")),
+        "price": [100.0, 104.0, 102.0, 98.0, 50.0],
+        "size": [10, 20, 10, 40, 5],
+    })
+    quotes = pa.table({
+        "symbol": ["INFY", "INFY", "INFY", "TCS"],
+        "time": pa.array([at(29), at(29), at(201), at(71)], pa.timestamp("us")),
+        "bid": [101.0, 101.5, 97.0, 49.0],
+        "seq": [2, 1, 3, 4],
+    })
+    engine = da.Engine(threads=2)
+    for name, table in (("ticks", ticks), ("quotes", quotes)):
+        engine.register_rows(
+            name, table.schema, lambda columns, _, t=table: t.select(columns).to_reader())
+    return engine.session(["ticks", "quotes"])
+
+
+def test_the_examples_of_the_guide_run(market):
+    found = [pa.table(market.query(sql)).to_pylist() for sql in EXAMPLES]
+    assert len(found) == 10 and all(found)
+
+    def column(name, rows):
+        return [row[name] for row in rows]
+
+    buckets, _, filled, asof, second, nearest, one_each, bars, ends, changes = found
+    assert column("price", buckets) == [101.0, 50.0]
+    infy = [row for row in filled if row["symbol"] == "INFY"]
+    assert len(filled) == 20 and len(infy) == 10
+    assert column("price", infy)[:5] == [102.0, None, None, 98.0, None]
+    assert column("carried", infy)[:5] == [102.0, 102.0, 102.0, 98.0, 98.0]
+    assert column("line", infy)[1] == pytest.approx(102 - 4 / 3)
+    assert column("line", infy)[4] is None
+    assert column("bid", asof)[0] is None and column("bid", asof)[4] is None
+    assert column("bid", second)[3:] == [None, None]
+    assert column("bid", nearest)[3:] == [97.0, 49.0]
+    assert column("bid", one_each) == [None, 101.0, 101.0, 101.0, None]
+    assert list(bars[0].values())[2:] == [100.0, 104.0, 98.0, 98.0, 80.0, 100.25]
+    assert column("open", ends) == [100.0, 50.0] and column("close", ends) == [98.0, 50.0]
+    assert column("change", changes)[0] is None and column("below_peak", changes)[0] == 0
+
+
+def test_too_many_empty_buckets_are_refused(market):
+    sql = """SELECT time_bucket_gapfill('1 second', time, TIMESTAMP '1990-01-01',
+             TIMESTAMP '2030-01-01') AS b, count(*) FROM ticks GROUP BY b"""
+    with pytest.raises(pa.ArrowInvalid, match="more than 1000000 rows"):
+        pa.table(market.query(sql))
