@@ -104,7 +104,7 @@ There are also `time_bucket_gapfill` with `locf` and `interpolate`, `ASOF JOIN`,
 
 All are subclasses of `AnalyticsError`: `SetupError`, `RefusedError` (not a
 read-only statement), `SqlError`, `ExecutionError`, `StorageError`,
-`MemoryLimitError`, `TimeLimitError` and `CancelledError`. Except for
+`MemoryLimitError`, `DiskLimitError`, `TimeLimitError` and `CancelledError`. Except for
 `SetupError`, their texts hold no paths of the host.
 
 ## Build

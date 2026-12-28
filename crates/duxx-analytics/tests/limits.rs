@@ -163,6 +163,56 @@ async fn spilling_needs_permission_and_stays_in_its_folder() {
     assert!(used_disk, "expected temporary files in the given folder");
 }
 
+#[tokio::test]
+async fn too_little_room_on_the_disk_is_said() {
+    let dir = tempfile::tempdir().unwrap();
+    let engine = Engine::new(Limits {
+        memory_bytes: 40 << 20,
+        spill: Some(Spill {
+            directory: dir.path().to_path_buf(),
+            max_bytes: 4 << 20,
+        }),
+        time: Some(Duration::from_secs(120)),
+        ..limits()
+    })
+    .unwrap();
+    let s = engine.session(Arc::new(duxx_analytics::AllowAll));
+    assert_eq!(error(&s, HUNGRY).await, Error::DiskLimit);
+    until_idle(&engine).await;
+}
+
+/// A long text in one row is no larger than the statement itself.
+#[tokio::test]
+async fn a_long_text_can_be_written_where_it_comes_once() {
+    let engine = Engine::new(Limits {
+        memory_bytes: 40 << 20,
+        ..limits()
+    })
+    .unwrap();
+    let s = engine.session(Arc::new(duxx_analytics::AllowAll));
+    let long = "x".repeat(200_000);
+    for sql in [
+        format!("SELECT length(a) FROM (SELECT '{long}' AS a)"),
+        format!("SELECT length(column2) FROM (VALUES (1, '{long}'))"),
+        format!("SELECT length(a) FROM (SELECT '{long}' AS a UNION ALL SELECT 'y') ORDER BY 1 DESC LIMIT 1"),
+    ] {
+        assert_eq!(cells(&s, &sql).await, [["200000"]], "{}", &sql[..40]);
+    }
+    let first = s.query(&format!("SELECT '{long}' AS a")).await.unwrap();
+    assert_eq!(first.collect().await.unwrap()[0].num_rows(), 1);
+    // The same text for each row of a table is still too much.
+    for sql in [
+        format!("SELECT '{long}' || value FROM generate_series(1, 100000)"),
+        format!("SELECT max(a || value) FROM (SELECT '{long}' AS a), generate_series(1, 100000)"),
+        format!(
+            "SELECT min(CASE WHEN value > 5 THEN '{long}' END) FROM generate_series(1, 100000)"
+        ),
+    ] {
+        assert_eq!(error(&s, &sql).await, Error::MemoryLimit, "{}", &sql[..40]);
+    }
+    until_idle(&engine).await;
+}
+
 #[test]
 fn limits_of_zero_are_refused() {
     for bad in [
