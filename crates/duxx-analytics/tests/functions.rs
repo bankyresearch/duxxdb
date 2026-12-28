@@ -99,9 +99,13 @@ async fn guarded_functions_give_the_answers_of_plain_datafusion() {
                      ELSE repeat('some ünicode text ', value % 6) || value END AS t,
                 make_array('x', value::varchar, NULL, 'long enough not to be inline') AS a
              FROM generate_series(1, 2500))";
+        // The planner knows that these columns are never null.
+        let full = "(SELECT value AS n, 'some ünicode text ' || value AS t,
+                make_array('x', value::varchar) AS a FROM generate_series(1, 500))";
         for sql in [
             format!("SELECT {e} AS r FROM {input} ORDER BY n LIMIT 40"),
             format!("SELECT count(r), count(DISTINCT r), min(r), max(r) FROM (SELECT {e} AS r FROM {input})"),
+            format!("SELECT count(r), min(r), max(r) FROM (SELECT {e} AS r FROM {full})"),
         ] {
             let expected = match plain.sql(&sql).await {
                 Ok(d) => d.collect().await,

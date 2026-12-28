@@ -1,0 +1,181 @@
+//! Shares the memory between queries when the disk may be used.
+//!
+//! Some steps, such as sorts, can move to the disk what they hold; others, such
+//! as function calls, cannot. DataFusion's own `FairSpillPool` lets the first
+//! kind fill the memory to the last byte. A sort does that by design, and then
+//! the simplest function above it finds no room and fails the query. Here a
+//! quarter is kept for the steps that cannot use the disk.
+//!
+//! A sort that used the disk then merges its files. That step does not count
+//! as one that can use the disk, but asks for more until it is refused, and
+//! merges in several rounds if it must. So it gets a share too.
+
+use datafusion::common::{resources_datafusion_err, Result};
+use datafusion::execution::memory_pool::{
+    MemoryConsumer, MemoryLimit, MemoryPool, MemoryReservation,
+};
+use std::fmt;
+use std::sync::{Mutex, MutexGuard};
+
+#[derive(Debug)]
+pub(crate) struct SharedPool {
+    size: usize,
+    /// What a merge may always have.
+    aside: usize,
+    state: Mutex<State>,
+}
+
+#[derive(Debug, Default)]
+struct State {
+    /// Steps that can use the disk, and what they hold.
+    movers: usize,
+    movable: usize,
+    /// What the other steps hold.
+    fixed: usize,
+    /// Merges of sorted files. What they hold is part of `fixed`.
+    merges: usize,
+}
+
+/// The name that DataFusion's sort gives to its merge.
+fn merges(consumer: &MemoryConsumer) -> bool {
+    consumer.name().starts_with("ExternalSorterMerge")
+}
+
+impl State {
+    fn held(&mut self, reservation: &MemoryReservation) -> &mut usize {
+        if reservation.consumer().can_spill() {
+            &mut self.movable
+        } else {
+            &mut self.fixed
+        }
+    }
+}
+
+impl SharedPool {
+    pub(crate) fn new(size: usize, aside: usize) -> Self {
+        Self {
+            size,
+            aside,
+            state: Mutex::default(),
+        }
+    }
+
+    fn state(&self) -> MutexGuard<'_, State> {
+        self.state.lock().expect("pool lock")
+    }
+
+    /// Kept for steps that cannot use the disk.
+    fn kept(&self) -> usize {
+        self.size / 4
+    }
+}
+
+impl fmt::Display for SharedPool {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "shared({} bytes)", self.size)
+    }
+}
+
+impl MemoryPool for SharedPool {
+    fn name(&self) -> &str {
+        "shared"
+    }
+
+    fn register(&self, consumer: &MemoryConsumer) {
+        let mut state = self.state();
+        state.movers += usize::from(consumer.can_spill());
+        state.merges += usize::from(merges(consumer));
+    }
+
+    fn unregister(&self, consumer: &MemoryConsumer) {
+        let mut state = self.state();
+        state.movers -= usize::from(consumer.can_spill());
+        state.merges -= usize::from(merges(consumer));
+    }
+
+    fn grow(&self, reservation: &MemoryReservation, additional: usize) {
+        *self.state().held(reservation) += additional;
+    }
+
+    fn shrink(&self, reservation: &MemoryReservation, shrink: usize) {
+        *self.state().held(reservation) -= shrink;
+    }
+
+    fn try_grow(&self, reservation: &MemoryReservation, additional: usize) -> Result<()> {
+        let mut state = self.state();
+        let free = if reservation.consumer().can_spill() {
+            // An equal share each. Who holds more moves something to the disk.
+            let all = self.size - state.fixed.clamp(self.kept(), self.size);
+            (all / state.movers.max(1)).saturating_sub(reservation.size())
+        } else {
+            let all = self.size.saturating_sub(state.movable).max(self.kept());
+            let free = all.saturating_sub(state.fixed);
+            if merges(reservation.consumer()) {
+                // All merges together get half of the memory.
+                let share = (self.size / 2 / state.merges.max(1)).max(self.aside);
+                free.min(share.saturating_sub(reservation.size()))
+            } else {
+                free
+            }
+        };
+        if additional > free {
+            return Err(resources_datafusion_err!(
+                "{} needs {additional} bytes more, and {free} of {} are free for it",
+                reservation.consumer().name(),
+                self.size
+            ));
+        }
+        *state.held(reservation) += additional;
+        Ok(())
+    }
+
+    fn reserved(&self) -> usize {
+        let state = self.state();
+        state.movable + state.fixed
+    }
+
+    fn memory_limit(&self) -> MemoryLimit {
+        MemoryLimit::Finite(self.size)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+
+    #[test]
+    fn steps_that_cannot_use_the_disk_always_find_room() {
+        let pool: Arc<dyn MemoryPool> = Arc::new(SharedPool::new(100, 10));
+        let consumer = |disk| MemoryConsumer::new("test").with_can_spill(disk);
+        let first = consumer(true).register(&pool);
+        assert!(first.try_grow(76).is_err());
+        first.try_grow(75).unwrap();
+        // The share of each is smaller now, but what is held stays.
+        let second = consumer(true).register(&pool);
+        assert!(first.try_grow(1).is_err());
+        assert!(second.try_grow(38).is_err());
+        second.try_grow(37).unwrap();
+
+        let fixed = consumer(false).register(&pool);
+        assert!(fixed.try_grow(26).is_err());
+        fixed.try_grow(25).unwrap();
+        assert_eq!(pool.reserved(), 137);
+        drop((first, second));
+        fixed.try_grow(75).unwrap();
+        assert!(fixed.try_grow(1).is_err());
+        // Nothing is left to share.
+        assert!(consumer(true).register(&pool).try_grow(1).is_err());
+        drop(fixed);
+        assert_eq!(pool.reserved(), 0);
+        consumer(true).register(&pool).try_grow(75).unwrap();
+
+        let merge = || MemoryConsumer::new("ExternalSorterMerge[0]").register(&pool);
+        let merges: Vec<_> = (0..4).map(|_| merge()).collect();
+        assert!(merges[0].try_grow(13).is_err());
+        merges[0].try_grow(12).unwrap();
+        let more: Vec<_> = (0..4).map(|_| merge()).collect();
+        assert!(more[0].try_grow(11).is_err());
+        more[0].try_grow(10).unwrap();
+    }
+}

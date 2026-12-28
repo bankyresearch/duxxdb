@@ -92,9 +92,11 @@ struct Engine(engine::Engine);
 #[pymethods]
 impl Engine {
     #[new]
-    #[pyo3(signature = (*, memory_bytes=None, threads=None, queries=None, seconds=30.0,
+    #[pyo3(signature = (*, schema="public", memory_bytes=None, threads=None, queries=None, seconds=30.0,
                         spill_dir=None, spill_bytes=None))]
+    #[allow(clippy::too_many_arguments)] // Python names them
     fn new(
+        schema: &str,
         memory_bytes: Option<usize>,
         threads: Option<usize>,
         queries: Option<usize>,
@@ -122,7 +124,9 @@ impl Engine {
                 ))
             }
         };
-        engine::Engine::new(limits).map(Self).map_err(raised)
+        engine::Engine::with_schema(limits, schema)
+            .map(Self)
+            .map_err(raised)
     }
 
     /// Make a Parquet file, or every .parquet file in and below a folder,
@@ -202,7 +206,8 @@ impl Engine {
     fn session(&self, tables: Vec<String>) -> PyResult<Session> {
         let mut allowed = engine::AllowList::new();
         for name in &tables {
-            allowed = allowed.table(name).map_err(raised)?;
+            let name = self.0.name(name).map_err(raised)?.to_string();
+            allowed = allowed.table(&name).map_err(raised)?;
         }
         Ok(Session(self.0.session(Arc::new(allowed))))
     }
@@ -234,10 +239,16 @@ impl Session {
     fn query(&self, py: Python<'_>, sql: &str, cancel: Option<&CancelHandle>) -> PyResult<Rows> {
         let cancel = cancel.map(|c| c.0.clone()).unwrap_or_default();
         let query = wait(py, self.0.query_with(sql, &cancel))?.map_err(raised)?;
-        Ok(Rows {
-            schema: query.schema(),
-            query: Mutex::new(Some(query)),
-        })
+        Ok(Rows::new(query))
+    }
+
+    /// How the engine understands a query, without running it: rows with one
+    /// text column `plan`, one for each line.
+    #[pyo3(signature = (sql, *, cancel=None))]
+    fn explain(&self, py: Python<'_>, sql: &str, cancel: Option<&CancelHandle>) -> PyResult<Rows> {
+        let cancel = cancel.map(|c| c.0.clone()).unwrap_or_default();
+        let query = wait(py, self.0.explain(sql, &cancel))?.map_err(raised)?;
+        Ok(Rows::new(query))
     }
 }
 
@@ -267,6 +278,13 @@ struct Rows {
 }
 
 impl Rows {
+    fn new(query: engine::Query) -> Self {
+        Self {
+            schema: query.schema(),
+            query: Mutex::new(Some(query)),
+        }
+    }
+
     /// Takes the query out, so that no lock is held while waiting.
     fn take(&self) -> Option<engine::Query> {
         self.query.lock().expect("rows lock").take()

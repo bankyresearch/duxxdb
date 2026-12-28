@@ -122,6 +122,15 @@ that uses it.
   arguments of a table function, such as `generate_series`, they are worked out
   once, when the view is registered.
 
+**Names without a schema** are in `public`, or in the schema given to
+`Engine::with_schema`. Access policies always see the full name. `AllowList` does
+not know the engine, so it puts names without a schema in `public`;
+`Engine::name` gives the full one.
+
+**Plans.** `Session::explain` returns how the engine understands a query, as rows
+of text, without running it. It shows tables and columns but no files. SQL's own
+`EXPLAIN` also shows how the work is split up.
+
 ## Access
 
 A session has an `AccessPolicy` and an agent key. The host sets both; SQL has no
@@ -191,6 +200,13 @@ What these do not cover:
   another, waits for itself until the time limit ends it.
 - The number of queries that may wait is not limited.
 
+### How memory is shared
+
+With a disk, sorts and groupings get equal shares of at most three quarters of
+the memory, and move the rest to the disk. One quarter is always left for steps
+that cannot do that, such as functions (`src/pool.rs`). Merging sorted files gets
+half at most. Without a disk, whoever asks first gets it.
+
 ### How memory is counted
 
 DataFusion counts what sorting, grouping and joining hold, but not what an
@@ -224,7 +240,11 @@ This has a price:
 Other limits of this version:
 
 - Files must be local Parquet. Columns are fixed when a table is registered.
-- A hash join must fit in memory; only sorting and grouping can use the disk.
+- A join first keeps one side in memory. When that does not fit and the disk may
+  be used, the query begins again and joins by sorting, on fewer threads if the
+  memory is small. That is slower, and both tries count towards the time limit.
+  It does not happen once rows were handed out, for joins without an equality,
+  or for some forms of `NOT IN`: those fail with `MemoryLimit`.
 - Folder names like `year=2026` do not become columns.
 - Links inside a registered folder are followed.
 - The crate needs Rust 1.95, because DataFusion 56 does. The rest of the workspace is unaffected.
