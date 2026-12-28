@@ -121,7 +121,7 @@ impl Prices {
             Kind::Drawdown => {
                 let peak = before.map_or(price, |b| b.max(price));
                 self.before = Some(peak);
-                (peak > 0.0).then(|| price / peak - 1.0)
+                (peak > 0.0).then_some(price / peak - 1.0)
             }
             Kind::LogReturns => before
                 .filter(|b| *b > 0.0 && price > 0.0)

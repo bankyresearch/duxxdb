@@ -571,7 +571,7 @@ fn bars(ticks: &[Tick], width: i64) -> Vec<Row> {
                 prices().reduce(f64::min),
                 trades.last().map(|t| t.1),
                 (!sized.is_empty()).then_some(volume),
-                (volume != 0.0).then(|| turnover / volume),
+                (volume != 0.0).then_some(turnover / volume),
                 sizes.first().map(|s| s.1 as f64),
                 sizes.last().map(|s| s.1 as f64),
             ],
