@@ -1327,15 +1327,15 @@ mod tests {
         atanh bit_length btrim cardinality cast_to_type cbrt ceil \
         character_length chr coalesce concat concat_ws contains cos cosh \
         cosine_distance cot current_date current_time date_bin date_part \
-        date_trunc decode degrees empty encode ends_with exp factorial \
+        date_trunc decode degrees digest empty encode ends_with exp factorial \
         file_row_index find_in_set flatten floor from_unixtime gcd \
         generate_series get_field greatest initcap inner_product input_file_name \
         isnan iszero lcm least left levenshtein ln log log10 log2 lower lpad \
         ltrim make_array make_date make_time map map_entries map_extract map_keys \
-        map_values named_struct nanvl now nullif nvl nvl2 octet_length overlay pi \
+        map_values md5 named_struct nanvl now nullif nvl nvl2 octet_length overlay pi \
         power radians random range regexp_count regexp_instr regexp_like \
         regexp_match regexp_replace repeat replace reverse right round rpad rtrim \
-        signum sin sinh split_part sqrt starts_with string_to_array strpos struct \
+        sha224 sha256 sha384 sha512 signum sin sinh split_part sqrt starts_with string_to_array strpos struct \
         substr substr_index tan tanh timezone to_char to_date to_hex \
         to_local_time to_time to_timestamp to_timestamp_micros \
         to_timestamp_millis to_timestamp_nanos to_timestamp_seconds to_unixtime \

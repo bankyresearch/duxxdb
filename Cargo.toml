@@ -24,6 +24,7 @@ members = [
     "crates/duxx-token",
     "crates/duxx-analytics",
     "bindings/python",
+    "bindings/python-analytics",
 ]
 # bindings/node is intentionally NOT a workspace member: napi-build
 # needs `libnode.dll.a` on Windows-mingw which rustup's bundle doesn't
@@ -129,6 +130,7 @@ duxx-replay = { path = "crates/duxx-replay", version = "0.5.1" }
 duxx-cost = { path = "crates/duxx-cost", version = "0.5.1" }
 duxx-token = { path = "crates/duxx-token", version = "0.5.1" }
 duxx-docs = { path = "crates/duxx-docs", version = "0.5.1" }
+duxx-analytics = { path = "crates/duxx-analytics", version = "0.5.1" }
 
 # HTTP client for OpenAI / Cohere embedders. rustls-tls = no OpenSSL native build,
 # blocking = sync API matches our embedder trait.

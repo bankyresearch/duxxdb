@@ -42,7 +42,7 @@ jobs:
           shared-key: test-macos-latest
 
       - name: cargo build --workspace
-        run: cargo build --workspace --all-targets --exclude duxxdb-py
+        run: cargo build --workspace --all-targets --exclude duxxdb-py --exclude duxxdb-analytics-py
 
       - name: cargo test --workspace
-        run: cargo test --workspace --exclude duxxdb-py
+        run: cargo test --workspace --exclude duxxdb-py --exclude duxxdb-analytics-py

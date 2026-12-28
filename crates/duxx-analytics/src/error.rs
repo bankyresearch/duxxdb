@@ -48,6 +48,11 @@ pub enum Error {
 #[error("search failed")]
 pub(crate) struct SearchFailed;
 
+/// Marks a failure of a host's own rows; becomes [`Error::Storage`].
+#[derive(Debug, thiserror::Error)]
+#[error("could not read table data")]
+pub(crate) struct StorageFailed;
+
 impl From<DataFusionError> for Error {
     fn from(e: DataFusionError) -> Self {
         let out = match e.find_root() {

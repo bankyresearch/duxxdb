@@ -6,9 +6,11 @@ use datafusion::common::tree_node::TreeNodeRecursion;
 use datafusion::logical_expr::logical_plan::ShowKind;
 use datafusion::logical_expr::LogicalPlan;
 use datafusion::sql::parser::{DFParserBuilder, Statement};
-use datafusion::sql::sqlparser::ast::Statement as Sql;
+use datafusion::sql::sqlparser::ast::{Cte, ObjectName, Query, Statement as Sql, Visit, Visitor};
 use datafusion::sql::sqlparser::dialect::GenericDialect;
 use datafusion::sql::sqlparser::tokenizer::{Token, Tokenizer};
+use std::collections::HashMap;
+use std::ops::ControlFlow;
 
 /// Longest SQL text accepted, in bytes.
 const MAX_SQL_BYTES: usize = 256 * 1024;
@@ -25,7 +27,13 @@ const MAX_SQL_TERMS: usize = 2000;
 /// Stack of each engine thread. Reserved, and only used if needed.
 pub(crate) const STACK_BYTES: usize = 64 << 20;
 
-pub(crate) fn parse(sql: &str) -> Result<Statement> {
+/// Most steps in one plan, with every view and `WITH` written out wherever it
+/// is used. A few short ones that each use the one before twice would otherwise
+/// make a plan of any size.
+const MAX_PLAN_STEPS: usize = 5000;
+
+/// The statement, and how many words and operators it has.
+pub(crate) fn parse(sql: &str) -> Result<(Statement, usize)> {
     if sql.len() > MAX_SQL_BYTES {
         return Err(Error::Refused(format!(
             "SQL text longer than {MAX_SQL_BYTES} bytes"
@@ -35,11 +43,8 @@ pub(crate) fn parse(sql: &str) -> Result<Statement> {
     let tokens = Tokenizer::new(&dialect, sql)
         .tokenize()
         .map_err(|e| Error::Sql(e.to_string()))?;
-    if tokens.iter().filter(|t| is_term(t)).count() > MAX_SQL_TERMS {
-        return Err(Error::Refused(format!(
-            "SQL with more than {MAX_SQL_TERMS} words and operators"
-        )));
-    }
+    let terms = tokens.iter().filter(|t| is_term(t)).count();
+    check_terms(terms)?;
     let mut statements = DFParserBuilder::new(sql)
         .with_dialect(&dialect)
         .build()?
@@ -50,7 +55,27 @@ pub(crate) fn parse(sql: &str) -> Result<Statement> {
         _ => return Err(Error::Refused("more than one statement".into())),
     };
     check_statement(&statement)?;
-    Ok(statement)
+    Ok((statement, terms))
+}
+
+/// `terms` of a statement together with those of the views it uses: a value
+/// can pass through all of them, and then they become one deep expression.
+pub(crate) fn check_terms(terms: usize) -> Result<()> {
+    if terms > MAX_SQL_TERMS {
+        return Err(Error::Refused(format!(
+            "SQL with more than {MAX_SQL_TERMS} words and operators, views included"
+        )));
+    }
+    Ok(())
+}
+
+/// Like [`parse`], for the text of a view, which can only be a query.
+pub(crate) fn parse_view(sql: &str) -> Result<(Statement, usize)> {
+    let parsed = parse(sql)?;
+    match &parsed.0 {
+        Statement::Statement(s) if matches!(s.as_ref(), Sql::Query(_)) => Ok(parsed),
+        _ => Err(Error::Refused("a view must be a query".into())),
+    }
 }
 
 /// Whether a token can add a level. Values and what separates them cannot,
@@ -92,23 +117,113 @@ fn refuse<T>() -> Result<T> {
     Err(Error::Refused("only read-only queries can run".into()))
 }
 
+fn too_large() -> Error {
+    Error::Refused(format!(
+        "a query with more than {MAX_PLAN_STEPS} steps, views included"
+    ))
+}
+
+/// Refuses a statement whose plan would be far too large, before any time is
+/// spent on making it. `view` gives the steps of a view, if the name is one.
+pub(crate) fn check_size(
+    statement: &Statement,
+    view: &dyn Fn(&ObjectName) -> Option<usize>,
+) -> Result<()> {
+    let mut statement = statement;
+    while let Statement::Explain(e) = statement {
+        statement = &e.statement;
+    }
+    let Statement::Statement(sql) = statement else {
+        return Ok(());
+    };
+    let mut names = Names {
+        view,
+        parts: HashMap::new(),
+        known: HashMap::new(),
+    };
+    if names.weigh(sql.as_ref()) > MAX_PLAN_STEPS {
+        return Err(too_large());
+    }
+    Ok(())
+}
+
+/// How many tables each name stands for once everything is written out.
+struct Names<'a> {
+    view: &'a dyn Fn(&ObjectName) -> Option<usize>,
+    /// Parts of `WITH` by name. The same name in two places counts as the
+    /// larger one.
+    parts: HashMap<String, usize>,
+    /// The parts that were weighed, by address, so that nesting them does not
+    /// repeat the work.
+    known: HashMap<*const Cte, usize>,
+}
+
+impl Names<'_> {
+    fn weigh(&mut self, node: &impl Visit) -> usize {
+        let mut walk = Walk {
+            names: self,
+            tables: 1,
+        };
+        let _ = node.visit(&mut walk);
+        walk.tables
+    }
+}
+
+struct Walk<'a, 'b> {
+    names: &'a mut Names<'b>,
+    tables: usize,
+}
+
+impl Visitor for Walk<'_, '_> {
+    type Break = ();
+
+    fn pre_visit_query(&mut self, query: &Query) -> ControlFlow<()> {
+        for part in query.with.iter().flat_map(|w| &w.cte_tables) {
+            let address: *const Cte = part;
+            if !self.names.known.contains_key(&address) {
+                let tables = self.names.weigh(&part.query);
+                self.names.known.insert(address, tables);
+                let name = part.alias.name.value.to_lowercase();
+                let most = self.names.parts.entry(name).or_default();
+                *most = tables.max(*most);
+            }
+        }
+        ControlFlow::Continue(())
+    }
+
+    fn pre_visit_relation(&mut self, name: &ObjectName) -> ControlFlow<()> {
+        let part = self
+            .names
+            .parts
+            .get(&name.to_string().replace('"', "").to_lowercase());
+        let view = (self.names.view)(name);
+        let tables = part.copied().max(view).unwrap_or(1);
+        self.tables = self.tables.saturating_add(tables);
+        ControlFlow::Continue(())
+    }
+}
+
 /// Catches what a harmless-looking statement can turn into, such as
 /// `SELECT ... INTO`, which plans as a table creation.
-pub(crate) fn check_plan(plan: &LogicalPlan) -> Result<()> {
-    let mut ok = true;
+/// Returns the number of steps.
+pub(crate) fn check_plan(plan: &LogicalPlan) -> Result<usize> {
+    let (mut ok, mut steps) = (true, 0);
     plan.apply_with_subqueries(|node| {
         ok &= is_read_only(node);
-        Ok(if ok {
+        steps += 1;
+        Ok(if ok && steps <= MAX_PLAN_STEPS {
             TreeNodeRecursion::Continue
         } else {
             TreeNodeRecursion::Stop
         })
     })?;
-    if ok {
-        Ok(())
-    } else {
-        refuse()
+    if !ok {
+        return refuse();
     }
+    if steps > MAX_PLAN_STEPS {
+        return Err(too_large());
+    }
+    Ok(steps)
 }
 
 fn is_read_only(node: &LogicalPlan) -> bool {

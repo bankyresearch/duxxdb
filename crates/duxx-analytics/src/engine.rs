@@ -1,16 +1,22 @@
-use crate::catalog::{Catalogs, RegisteredTable, Registry, Visible, CATALOG};
+use crate::catalog::{Catalogs, RegisteredTable, Registry, View, Visible, CATALOG};
 use crate::memory::{self, Budget};
 use crate::name::DEFAULT_SCHEMA;
+use crate::parquet::{Parquet, Predicates};
 use crate::query::{CancelHandle, Message, Query, Running, Stop};
+use crate::rows::{RowSource, Rows};
 use crate::search::{SearchFunction, SearchSource, SEARCH};
 use crate::store::{ReadOnlyStore, TableStores, SCHEME};
-use crate::{statement, AccessPolicy, Error, Name, Result};
+use crate::{statement, AccessPolicy, AllowAll, Error, Name, Result};
 use arrow::datatypes::SchemaRef;
-use datafusion::datasource::file_format::parquet::ParquetFormat;
+use datafusion::catalog::TableProvider;
+use datafusion::datasource::empty::EmptyTable;
+use datafusion::datasource::file_format::parquet::transform_schema_to_view;
 use datafusion::datasource::listing::{
     ListingOptions, ListingTable, ListingTableConfig, ListingTableUrl,
 };
+use datafusion::datasource::ViewTable;
 use datafusion::error::DataFusionError;
+use datafusion::execution::cache::cache_manager::FileStatisticsCache;
 use datafusion::execution::disk_manager::{DiskManagerBuilder, DiskManagerMode};
 use datafusion::execution::memory_pool::{FairSpillPool, GreedyMemoryPool, MemoryPool};
 use datafusion::execution::object_store::ObjectStoreRegistry;
@@ -20,6 +26,9 @@ use datafusion::physical_plan::{execute_stream, SendableRecordBatchStream};
 use datafusion::prelude::SessionConfig;
 use futures::StreamExt;
 use object_store::local::LocalFileSystem;
+use object_store::path::Path as StorePath;
+use std::collections::{BTreeSet, HashSet};
+use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, RwLock};
@@ -228,21 +237,62 @@ impl Engine {
     /// folder later are read by the next query. Links inside a folder are
     /// followed, so only register folders whose content you control.
     pub async fn register_parquet(&self, name: &str, path: impl AsRef<Path>) -> Result<()> {
+        self.register_table(name, |host| async move {
+            self.open_parquet(&host, path.as_ref()).await
+        })
+        .await
+    }
+
+    /// Make exactly these Parquet files below the folder `root` readable as
+    /// the table `name`, and no other file next to them.
+    ///
+    /// This is how to read one version of a table whose format keeps a list of
+    /// its files, such as Delta Lake or Iceberg. Such files may hold rows that
+    /// the format has marked as deleted elsewhere, or leave out columns whose
+    /// values are in folder names. This engine cannot know that, so the caller
+    /// must not pass them.
+    ///
+    /// `files` are relative to `root`, with `/` between folders. No file is
+    /// opened now: `schema` gives the columns. A column that a file does not
+    /// have is null for its rows, and a file that is missing makes the query
+    /// fail. An empty list is a table without rows.
+    pub async fn register_parquet_files(
+        &self,
+        name: &str,
+        root: impl AsRef<Path>,
+        files: &[impl AsRef<str>],
+        schema: SchemaRef,
+    ) -> Result<()> {
+        self.register_table(name, |host| async move {
+            self.open_files(&host, root.as_ref(), files, schema)
+        })
+        .await
+    }
+
+    /// Register what `open` makes for the host part of a new address. Leaves
+    /// nothing behind when that fails.
+    async fn register_table<F, T>(&self, name: &str, open: F) -> Result<()>
+    where
+        F: FnOnce(String) -> T,
+        T: Future<Output = Result<Arc<dyn TableProvider>>>,
+    {
         let name = Name::parse(name)?;
         if self.registry().tables.contains_key(&name) {
             return Err(taken(&name));
         }
         let host = format!("t{}", self.inner.next_store.fetch_add(1, Ordering::Relaxed));
-        let table = self.open_parquet(&host, path.as_ref()).await;
+        let table = open(host.clone()).await;
         let result = table.and_then(|provider| {
             self.change(|registry| {
                 if registry.tables.contains_key(&name) {
                     return Err(taken(&name));
                 }
-                let store = host.clone();
-                registry
-                    .tables
-                    .insert(name.clone(), RegisteredTable { provider, store });
+                let table = RegisteredTable {
+                    provider,
+                    store: Some(host.clone()),
+                    view: None,
+                };
+                registry.tables.insert(name.clone(), table);
                 Ok(())
             })
         });
@@ -252,55 +302,181 @@ impl Engine {
         result
     }
 
-    async fn open_parquet(&self, host: &str, path: &Path) -> Result<Arc<ListingTable>> {
-        let problem = |why: String| Error::Setup(format!("{}: {why}", path.display()));
-        let full = std::fs::canonicalize(path).map_err(|e| problem(e.to_string()))?;
-        let mut url = Url::parse(&format!("{SCHEME}://{host}/")).expect("a valid address");
-        let (root, only, extension) = if full.is_dir() {
-            (full.as_path(), None, ".parquet")
+    fn open_files(
+        &self,
+        host: &str,
+        root: &Path,
+        files: &[impl AsRef<str>],
+        schema: SchemaRef,
+    ) -> Result<Arc<dyn TableProvider>> {
+        if schema.fields().is_empty() {
+            return Err(problem(root, "a table needs at least one column"));
+        }
+        // As for a folder: text is read without copying it.
+        let schema = Arc::new(transform_schema_to_view(&schema));
+        let root = std::fs::canonicalize(root).map_err(|e| problem(root, e))?;
+        if !root.is_dir() {
+            return Err(problem(&root, "not a folder"));
+        }
+        if files.is_empty() {
+            return Ok(Arc::new(EmptyTable::new(schema)));
+        }
+        let base = address(host);
+        let mut only = HashSet::with_capacity(files.len());
+        let mut addresses = Vec::with_capacity(files.len());
+        for file in files {
+            let file = file.as_ref();
+            let (url, path) = file_address(&base, file).map_err(|why| problem(&root, why))?;
+            if !only.insert(path) {
+                return Err(problem(&root, format!("{file} is listed twice")));
+            }
+            addresses.push(ListingTableUrl::try_new(url, None).map_err(setup)?);
+        }
+        self.add_store(&base, &root, Some(only))?;
+        let config = ListingTableConfig::new_with_multi_paths(addresses)
+            .with_listing_options(parquet_options(""))
+            .with_schema(schema)
+            .with_expr_adapter_factory(Arc::new(Predicates));
+        let table = ListingTable::try_new(config).map_err(setup)?;
+        Ok(Arc::new(table.with_cache(self.statistics())))
+    }
+
+    async fn open_parquet(&self, host: &str, path: &Path) -> Result<Arc<dyn TableProvider>> {
+        let full = std::fs::canonicalize(path).map_err(|e| problem(path, e))?;
+        let base = address(host);
+        let (root, url, only, extension) = if full.is_dir() {
+            (full.as_path(), base.clone(), None, ".parquet")
         } else {
             let (Some(root), Some(file)) = (full.parent(), full.file_name()) else {
-                return Err(problem("not a file or folder".into()));
+                return Err(problem(path, "not a file or folder"));
             };
             let file = file
                 .to_str()
-                .ok_or_else(|| problem("the file name is not valid Unicode".into()))?;
-            url.path_segments_mut()
-                .expect("the address has a path")
-                .pop_if_empty()
-                .push(file);
-            let only = object_store::path::Path::from_url_path(url.path())
-                .map_err(|e| problem(e.to_string()))?;
-            (root, Some(only), "")
+                .ok_or_else(|| problem(path, "the file name is not valid Unicode"))?;
+            let (url, only) = file_address(&base, file).map_err(|why| problem(path, why))?;
+            (root, url, Some(HashSet::from([only])), "")
         };
-        let files = LocalFileSystem::new_with_prefix(root).map_err(|e| problem(e.to_string()))?;
-        self.inner
-            .stores
-            .register_store(&url, Arc::new(ReadOnlyStore::new(Arc::new(files), only)));
+        self.add_store(&base, root, only)?;
 
-        let options =
-            ListingOptions::new(Arc::new(ParquetFormat::default())).with_file_extension(extension);
+        let options = parquet_options(extension);
         let address = ListingTableUrl::try_new(url, None).map_err(setup)?;
         let state = self.inner.base.clone();
-        let statistics = self.inner.env.cache_manager.get_file_statistic_cache();
+        let statistics = self.statistics();
         let open = async move {
             let schema = options.infer_schema(&state, &address).await?;
             let config = ListingTableConfig::new(address)
                 .with_listing_options(options)
-                .with_schema(schema);
+                .with_schema(schema)
+                .with_expr_adapter_factory(Arc::new(Predicates));
             Ok::<_, DataFusionError>(ListingTable::try_new(config)?.with_cache(statistics))
         };
         let table = self.inner.workers.get().spawn(open).await;
         let table = table
             .map_err(|_| Error::Internal)?
-            .map_err(|e| problem(format!("not readable as Parquet: {e}")))?;
-        if datafusion::catalog::TableProvider::schema(&table)
-            .fields()
-            .is_empty()
-        {
-            return Err(problem("no .parquet files with columns found".into()));
+            .map_err(|e| problem(path, format!("not readable as Parquet: {e}")))?;
+        if table.schema().fields().is_empty() {
+            return Err(problem(path, "no .parquet files with columns found"));
         }
         Ok(Arc::new(table))
+    }
+
+    fn add_store(&self, base: &Url, root: &Path, only: Option<HashSet<StorePath>>) -> Result<()> {
+        let files = LocalFileSystem::new_with_prefix(root).map_err(|e| problem(root, e))?;
+        let store = ReadOnlyStore::new(Arc::new(files), only);
+        self.inner.stores.register_store(base, Arc::new(store));
+        Ok(())
+    }
+
+    fn statistics(&self) -> Option<Arc<FileStatisticsCache>> {
+        self.inner.env.cache_manager.get_file_statistic_cache()
+    }
+
+    /// Make rows that the host hands over readable as the table `name`.
+    ///
+    /// They count towards the memory limit a batch at a time. A failure of the
+    /// source is logged and ends the query with [`Error::Storage`].
+    pub fn register_rows(
+        &self,
+        name: &str,
+        schema: SchemaRef,
+        source: Arc<dyn RowSource>,
+    ) -> Result<()> {
+        let name = Name::parse(name)?;
+        if schema.fields().is_empty() {
+            return Err(Error::Setup("a table needs at least one column".into()));
+        }
+        self.change(|registry| {
+            if registry.tables.contains_key(&name) {
+                return Err(taken(&name));
+            }
+            let table = RegisteredTable {
+                provider: Arc::new(Rows { schema, source }),
+                store: None,
+                view: None,
+            };
+            registry.tables.insert(name, table);
+            Ok(())
+        })
+    }
+
+    /// Give the query `sql` the name `name`, so that other queries can read it
+    /// like a table.
+    ///
+    /// It can read tables and views that are registered now, and they cannot
+    /// be removed before it is. It cannot use `search` or
+    /// `information_schema`, whose answers depend on who asks.
+    ///
+    /// A view opens nothing: to a session that may not read everything the
+    /// view reads, the view does not exist either.
+    pub async fn register_view(&self, name: &str, sql: &str) -> Result<()> {
+        let name = Name::parse(name)?;
+        let mut visible = Visible::new(self.registry(), Arc::new(AllowAll));
+        if visible.registry.tables.contains_key(&name) {
+            return Err(taken(&name));
+        }
+        visible.listing = false;
+        let state = self.state(&visible, None);
+        let (sql, seen) = (sql.to_string(), visible.clone());
+        // On an engine thread, whose stack is large enough.
+        let plan = self.inner.workers.get().spawn(async move {
+            let (statement, terms) = statement::parse_view(&sql)?;
+            statement::check_size(&statement, &|n| seen.view_steps(n))?;
+            let plan = state.statement_to_plan(statement).await?;
+            let terms = terms + seen.view_terms();
+            statement::check_terms(terms)?;
+            let steps = statement::check_plan(&plan)?;
+            Ok::<_, Error>((plan, terms, steps))
+        });
+        let (plan, terms, steps) = plan.await.map_err(|_| Error::Internal)??;
+
+        let used = visible.used();
+        let mut reads = BTreeSet::new();
+        for (name, table) in &used {
+            reads.insert(name.clone());
+            reads.extend(table.view.iter().flat_map(|v| v.reads.iter().cloned()));
+        }
+        let table = RegisteredTable {
+            provider: Arc::new(ViewTable::new(plan, None)),
+            store: None,
+            view: Some(View {
+                reads,
+                terms,
+                steps,
+            }),
+        };
+        self.change(|registry| {
+            if registry.tables.contains_key(&name) {
+                return Err(taken(&name));
+            }
+            for (name, was) in &used {
+                let same = |now: &RegisteredTable| Arc::ptr_eq(&now.provider, &was.provider);
+                if !registry.tables.get(name).is_some_and(same) {
+                    return Err(Error::Setup(format!("'{name}' changed meanwhile")));
+                }
+            }
+            registry.tables.insert(name, table);
+            Ok(())
+        })
     }
 
     /// Make a memory store searchable from SQL as `search('name', ...)`.
@@ -315,13 +491,21 @@ impl Engine {
         })
     }
 
-    /// Forget a table. Returns whether it was registered. Files are left
-    /// alone. Queries already running over it may fail.
+    /// Forget a table or view. Returns whether it was registered. Files are
+    /// left alone. Queries already running over it may fail. Refused while a
+    /// view reads it.
     pub fn deregister_table(&self, name: &str) -> Result<bool> {
         let name = Name::parse(name)?;
-        let removed = self.change(|registry| Ok(registry.tables.remove(&name)))?;
-        if let Some(table) = &removed {
-            self.inner.stores.remove(&table.store);
+        let removed = self.change(|registry| {
+            let reads =
+                |t: &RegisteredTable| t.view.as_ref().is_some_and(|v| v.reads.contains(&name));
+            if let Some((view, _)) = registry.tables.iter().find(|(_, t)| reads(t)) {
+                return Err(Error::Setup(format!("the view '{view}' reads '{name}'")));
+            }
+            Ok(registry.tables.remove(&name))
+        })?;
+        if let Some(store) = removed.as_ref().and_then(|t| t.store.as_ref()) {
+            self.inner.stores.remove(store);
         }
         Ok(removed.is_some())
     }
@@ -353,6 +537,20 @@ impl Engine {
         self.inner.env.memory_pool.reserved()
     }
 
+    /// DataFusion's state for one query, holding only what is visible.
+    fn state(&self, visible: &Visible, agent_key: Option<Arc<str>>) -> SessionState {
+        let mut state = self.inner.base.clone();
+        state.register_catalog_list(Arc::new(Catalogs(visible.clone())));
+        let search = SearchFunction {
+            visible: visible.clone(),
+            agent_key,
+            max_rows: self.inner.limits.search_rows,
+        };
+        state.register_udtf(SEARCH, Arc::new(search));
+        state.mark_start_execution();
+        state
+    }
+
     fn registry(&self) -> Arc<Registry> {
         self.inner.registry.read().expect("registry lock").clone()
     }
@@ -376,6 +574,36 @@ impl std::fmt::Debug for Engine {
 
 fn setup(e: DataFusionError) -> Error {
     Error::Setup(e.strip_backtrace())
+}
+
+fn problem(path: &Path, why: impl std::fmt::Display) -> Error {
+    Error::Setup(format!("{}: {why}", path.display()))
+}
+
+/// The private address of a table's folder.
+fn address(host: &str) -> Url {
+    Url::parse(&format!("{SCHEME}://{host}/")).expect("a valid address")
+}
+
+fn parquet_options(extension: &str) -> ListingOptions {
+    ListingOptions::new(Arc::new(Parquet::default())).with_file_extension(extension)
+}
+
+/// The address and the store path of `file`, given relative to the folder at
+/// `base`. Refuses anything that could lead out of that folder.
+fn file_address(base: &Url, file: &str) -> Result<(Url, StorePath), String> {
+    // On Windows, `\\` separates folders and `:` names a drive or a hidden stream.
+    let bad = |c| c == '\0' || (cfg!(windows) && (c == '\\' || c == ':'));
+    if file.contains(bad) || file.split('/').any(|part| ["", ".", ".."].contains(&part)) {
+        return Err(format!("{file:?} is not a usable file name"));
+    }
+    let mut url = base.clone();
+    url.path_segments_mut()
+        .expect("the address has a path")
+        .pop_if_empty()
+        .extend(file.split('/'));
+    let path = StorePath::from_url_path(url.path()).map_err(|e| e.to_string())?;
+    Ok((url, path))
 }
 
 fn taken(name: &Name) -> Error {
@@ -429,8 +657,10 @@ impl Session {
         // One batch waits while the caller handles another; then the query
         // pauses instead of piling up rows.
         let (messages, received) = mpsc::channel(1);
+        let visible = self.visible();
         let task = inner.workers.get().spawn(run(
-            self.state(),
+            self.engine.state(&visible, self.agent_key.clone()),
+            visible,
             inner.budget.clone(),
             sql.to_string(),
             [stop.token(), done.clone()],
@@ -469,27 +699,7 @@ impl Session {
     }
 
     fn visible(&self) -> Visible {
-        Visible {
-            registry: self.engine.registry(),
-            policy: self.policy.clone(),
-        }
-    }
-
-    /// DataFusion's state for one query, holding only what the policy allows.
-    fn state(&self) -> SessionState {
-        let visible = self.visible();
-        let mut state = self.engine.inner.base.clone();
-        state.register_catalog_list(Arc::new(Catalogs(visible.clone())));
-        state.register_udtf(
-            SEARCH,
-            Arc::new(SearchFunction {
-                visible,
-                agent_key: self.agent_key.clone(),
-                max_rows: self.engine.inner.limits.search_rows,
-            }),
-        );
-        state.mark_start_execution();
-        state
+        Visible::new(self.engine.registry(), self.policy.clone())
     }
 }
 
@@ -524,6 +734,7 @@ impl Drop for Active {
 #[allow(clippy::too_many_arguments)] // all of it moves into the task
 async fn run(
     state: SessionState,
+    visible: Visible,
     budget: Budget,
     sql: String,
     stopped: [CancellationToken; 2],
@@ -538,7 +749,7 @@ async fn run(
         return; // never closed
     };
     let _active = Active::new(count, place);
-    let mut rows = match start(&state, &budget, &sql, stopped).await {
+    let mut rows = match start(&state, &visible, &budget, &sql, stopped).await {
         Ok(rows) => rows,
         Err(e) => {
             let _ = planned.send(Err(e));
@@ -567,12 +778,15 @@ async fn run(
 /// points, which also carry out `CREATE`, `SET` and the like, are not used.
 async fn start(
     state: &SessionState,
+    visible: &Visible,
     budget: &Budget,
     sql: &str,
     stopped: [CancellationToken; 2],
 ) -> Result<SendableRecordBatchStream> {
-    let statement = statement::parse(sql)?;
+    let (statement, terms) = statement::parse(sql)?;
+    statement::check_size(&statement, &|n| visible.view_steps(n))?;
     let plan = state.statement_to_plan(statement).await?;
+    statement::check_terms(terms + visible.view_terms())?;
     statement::check_plan(&plan)?;
     let plan = memory::guard_plan(plan, budget)?;
     let plan = memory::guard_optimized(state.optimize(&plan)?, budget)?;

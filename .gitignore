@@ -30,6 +30,9 @@ bindings/python/dist/
 bindings/python/*.egg-info/
 bindings/python/__pycache__/
 
+bindings/python-analytics/python/duxxdb_analytics/*.pyd
+bindings/python-analytics/python/duxxdb_analytics/*.so
+
 # Node bindings
 bindings/node/node_modules/
 bindings/node/dist/

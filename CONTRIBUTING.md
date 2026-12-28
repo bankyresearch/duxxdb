@@ -252,6 +252,7 @@ crates/duxx-analytics/    experimental read-only SQL engine (DataFusion)
 crates/duxx-cli/          duxx CLI + examples
 crates/duxx-bench/        criterion benches
 bindings/python/          PyO3 + maturin abi3 wheel
+bindings/python-analytics/ Python package of duxx-analytics (experimental)
 bindings/node/            napi-rs v2 .node module (workspace-excluded)
 ```
 

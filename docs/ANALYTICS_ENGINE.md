@@ -1,7 +1,7 @@
 # Analytics engine (experimental)
 
 `duxx-analytics` is a read-only SQL engine that a Rust program can embed. It
-queries Parquet files, and its SQL can call DuxxDB's hybrid search and join the
+queries Parquet files and rows that the program hands over, and its SQL can call DuxxDB's hybrid search and join the
 result with those files:
 
 ```sql
@@ -12,8 +12,8 @@ GROUP BY o.city
 ORDER BY value DESC;
 ```
 
-The memory store does not change. RESP, gRPC, MCP and the bindings have no SQL
-command, no other crate depends on this one, and the servers do not contain it.
+The memory store does not change. RESP, gRPC, MCP and the `duxxdb`
+packages have no SQL command, and the servers do not contain it.
 The API may change in any release.
 
 ## Try it
@@ -24,6 +24,9 @@ cargo run -p duxx-analytics --example query -- "SELECT count(*) FROM data" my.pa
 ```
 
 The [crate documentation](../crates/duxx-analytics/src/lib.rs) shows the Rust API.
+
+There is a [Python package](../bindings/python-analytics/README.md) too. It is not
+on PyPI, and cannot search memories yet.
 
 ## What comes from DataFusion and what is ours
 
@@ -41,6 +44,10 @@ This crate adds:
 | `AccessPolicy` | The host decides, per session, which names exist. |
 | Statement check | Lets reading through and refuses the rest. |
 | Table stores | Give a query access to registered files and to no others. |
+| Exact file lists | Read one version of a Delta Lake or Iceberg table, from the list of files its format gives. |
+| Views | Named queries that open nothing to a session that could not read their tables. |
+| Rows not in files | Read from the host during the query, only the columns that are needed. |
+| Floating point columns | Keep "not a number" where DataFusion loses it. See below. |
 | Limits | Memory, threads, queries at once, time, search size, disk use, and cancelling. |
 
 No DataFusion type appears in the public API, so parts below it can be replaced
@@ -70,6 +77,50 @@ without breaking callers. Arrow types do appear.
   registered with the source embeds the text.
 - Searching from SQL does not count as a use of the memory, so it does not
   change what the store keeps.
+
+## Tables
+
+`Engine::register_parquet` takes a file or a folder. For a folder, files that
+come later are read too. `Engine::register_parquet_files` takes a folder, the
+names of files in it and the columns. It reads those files and no others, and
+fails when one is missing. That is enough to read one version of a Delta Lake or
+Iceberg table, unless the table has partitions or marks deleted rows outside its
+data files. The engine cannot see that, so the caller must check.
+
+**Not a number.** Parquet files keep the lowest and highest value of each column,
+and for floating point columns these leave out NaN. DataFusion 56 trusts them:
+a file with 1.5, NaN and 1.5 comes back as 1.5 three times, and `x > 1.5` skips
+it although NaN counts as higher than every number. This engine does not use
+those values for floating point columns (`src/parquet.rs`). The price is that a
+condition on such a column no longer skips parts of files.
+
+**Rows that are not in files**, such as those of an operational database, come
+from the host: `Engine::register_rows` takes the columns and a `RowSource`. For
+each scan, the engine calls it on a thread where blocking is fine and reads one
+batch at a time.
+
+- The source is told which columns are needed, and those conditions that compare
+  a whole-number column with a constant, so that it can use an index. The engine
+  checks the conditions again, so a source may ignore them.
+- A batch counts towards the memory limit while it is worked on. A batch with
+  other columns or types than announced ends the query.
+- A query that names the table twice reads it twice. If both must see the same
+  moment, the source has to see to it.
+- The engine knows nothing about the size of such a table, so it may pick a worse
+  order for joins.
+
+**Views.** `Engine::register_view` gives a query a name. The query is planned at
+once, over the tables that exist at that moment, and becomes part of each query
+that uses it.
+
+- A session can read a view only if its policy allows the view **and** every
+  table and view below it. Otherwise the view does not exist for it.
+- What a view reads cannot be removed before the view.
+- A view cannot use `search` or `information_schema`, whose answers depend on
+  who asks.
+- `now()` and `random()` in a view are worked out for each query. In the
+  arguments of a table function, such as `generate_series`, they are worked out
+  once, when the view is registered.
 
 ## Access
 
@@ -117,6 +168,7 @@ embedding layers. Those details go to the `tracing` log.
 | Time | 30 s | From the call to the last row read. |
 | `k` in `search` | 1000 | |
 | SQL text | 256 KiB, 2,000 words and operators | Fixed. Values in lists do not count. Deeper statements could overflow the stack and end the process. |
+| Views | count with the statement | Their words and operators count towards the 2,000. A query may have 5,000 steps once every view and `WITH` is written out where it is used. |
 | Disk for temporary files | none | Large sorts and groupings fail unless the host names a folder and a size. |
 
 What these do not cover:
@@ -127,9 +179,9 @@ What these do not cover:
   people write the SQL, also run the engine in a process with a memory limit set
   by the operating system.
 - Cancelling and the time limit answer the caller at once. The work behind them
-  ends at its next pause, normally soon after. Two things have no pause and run
+  ends at its next pause, normally soon after. Some things have no pause and run
   to their end, with the result dropped: a search or embedding call that has
-  started, and planning. Planning is short for ordinary SQL, but a statement
+  started, fetching one batch from a host's own rows, and planning. Planning is short for ordinary SQL, but a statement
   close to the size limit can keep one thread busy for seconds.
 - The limits belong to the engine, not to a session. One caller can take every
   place, or all the memory. A host with callers that must not affect each other
@@ -171,7 +223,8 @@ This has a price:
 
 Other limits of this version:
 
-- Local Parquet only. Columns are fixed when a table is registered.
+- Files must be local Parquet. Columns are fixed when a table is registered.
+- A hash join must fit in memory; only sorting and grouping can use the disk.
 - Folder names like `year=2026` do not become columns.
 - Links inside a registered folder are followed.
 - The crate needs Rust 1.95, because DataFusion 56 does. The rest of the workspace is unaffected.
@@ -218,14 +271,13 @@ the rows.
 Roughly in this order. Each should come with tests and measurements.
 
 1. **Tables with history**: Delta Lake or Iceberg. The `deltalake` crate
-   currently works with DataFusion 55, so this waits for a matching release or
-   starts with Iceberg.
-2. **A Python package**, separate from the existing one, which should not grow.
-3. **Object storage** (S3 and compatible), through the same per-table stores.
-4. **Filters inside search**: pass `WHERE kind = ...` to the store's own filter
+   currently works with DataFusion 55, so for now the caller reads the list of
+   files and passes it on.
+2. **Object storage** (S3 and compatible), through the same per-table stores.
+3. **Filters inside search**: pass `WHERE kind = ...` to the store's own filter
    so that `k` counts matching rows.
-5. **Writes**: only together with a table format that makes them atomic.
-6. **Our own operators**, one at a time, where a benchmark shows DataFusion's is
+4. **Writes**: only together with a table format that makes them atomic.
+5. **Our own operators**, one at a time, where a benchmark shows DataFusion's is
    the bottleneck and ours is faster.
-7. **Several computers**: last. One machine goes a long way, and this needs the
+6. **Several computers**: last. One machine goes a long way, and this needs the
    table format first.
