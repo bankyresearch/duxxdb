@@ -54,6 +54,7 @@ mod rows;
 mod search;
 mod statement;
 mod store;
+mod time;
 
 /// The Arrow version whose types this crate's API uses.
 pub use arrow;

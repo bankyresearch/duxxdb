@@ -31,6 +31,8 @@ datafusion = { version = "56", default-features = false, features = [
 ] }
 async-trait = "0.1"
 bytes.workspace = true
+# Already part of Arrow and DataFusion. Time zones come from there too.
+chrono = { version = "0.4", default-features = false }
 futures.workspace = true
 object_store = { version = "0.14", default-features = false, features = ["fs"] }
 thiserror.workspace = true

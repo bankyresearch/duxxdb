@@ -7,7 +7,7 @@ use crate::query::{CancelHandle, Message, Query, Running, Stop};
 use crate::rows::{RowSource, Rows};
 use crate::search::{SearchFunction, SearchSource, SEARCH};
 use crate::store::{ReadOnlyStore, TableStores, SCHEME};
-use crate::{statement, AccessPolicy, AllowAll, Error, Name, Result};
+use crate::{statement, time, AccessPolicy, AllowAll, Error, Name, Result};
 use arrow::array::{ArrayRef, StringArray};
 use arrow::datatypes::SchemaRef;
 use arrow::record_batch::RecordBatch;
@@ -221,6 +221,7 @@ impl Engine {
             .with_config(config)
             .with_runtime_env(env.clone())
             .build();
+        time::register(&mut base).map_err(setup)?;
         // Arguments of table functions are computed while planning, so the
         // functions found by name must be guarded too.
         let functions: Vec<_> = base.scalar_functions().values().cloned().collect();
@@ -876,7 +877,7 @@ async fn optimised(
     statement::check_terms(terms + visible.view_terms())?;
     statement::check_plan(&plan)?;
     // Optimising computes constants, so the first guard comes before it.
-    let plan = memory::guard_plan(plan, budget)?;
+    let plan = memory::guard_plan(time::rewrite(plan)?, budget)?;
     Ok(state.optimize(&plan)?)
 }
 

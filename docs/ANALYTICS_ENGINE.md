@@ -131,6 +131,12 @@ not know the engine, so it puts names without a schema in `public`;
 of text, without running it. It shows tables and columns but no files. SQL's own
 `EXPLAIN` also shows how the work is split up.
 
+## Time series
+
+There are functions for time buckets, empty buckets, price bars, returns and
+drawdown, and `ASOF JOIN` matches rows by time. They are described in
+[TIME_FUNCTIONS.md](TIME_FUNCTIONS.md).
+
 ## Access
 
 A session has an `AccessPolicy` and an agent key. The host sets both; SQL has no

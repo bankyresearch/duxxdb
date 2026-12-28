@@ -85,6 +85,21 @@ engine understands the query, without running it.
 With `spill_dir` and `spill_bytes`, sorts, groupings and joins that do not fit in
 memory use the disk.
 
+## Time series
+
+```python
+bars = pa.table(session.query("""
+    SELECT symbol, bucket, open(bar), high(bar), low(bar), close(bar), volume(bar)
+    FROM (SELECT symbol, time_bucket('5 minutes', time) AS bucket,
+                 candlestick_agg(time, price, size) AS bar
+          FROM ticks GROUP BY symbol, bucket)
+    ORDER BY symbol, bucket"""))
+```
+
+There are also `time_bucket_gapfill` with `locf` and `interpolate`, `ASOF JOIN`,
+`first`, `last`, `returns`, `log_returns` and `drawdown`. See
+[the description of all of them](../../docs/TIME_FUNCTIONS.md).
+
 ## Errors
 
 All are subclasses of `AnalyticsError`: `SetupError`, `RefusedError` (not a
