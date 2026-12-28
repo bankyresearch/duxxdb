@@ -1,0 +1,51 @@
+name: arm text grouping
+# Temporary: finds why grouping many texts is slower on ARM.
+on:
+  push:
+    branches: [claude/arm-text-grouping]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  look:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: ubuntu-24.04-arm, target: aarch64}
+          - {os: ubuntu-latest, target: x86_64}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: analytics-wheel-${{ matrix.target }}
+          run-id: 52343408768
+          github-token: ${{ github.token }}
+          path: wheel
+      - name: Set up
+        run: |
+          python3 -m venv a && a/bin/pip -q install wheel/*.whl pyarrow datafusion==55.0.0
+          python3 -m venv b && b/bin/pip -q install datafusion==56.0.0 pyarrow
+          sudo apt-get update -q >/dev/null; sudo apt-get install -yq libmimalloc2.0 libjemalloc2 linux-tools-common linux-tools-$(uname -r) >/dev/null || true
+          nproc; lscpu | grep -E "Model name|L2|L3"
+      - name: Measure
+        run: |
+          MI=$(ls /usr/lib/*/libmimalloc.so.2* | head -1); JE=$(ls /usr/lib/*/libjemalloc.so.2)
+          for q in texts group distinct short numbers half; do
+            echo "== $q"
+            for t in "taskset -c 0,1"; do
+            echo -n "datafusion55      "; $t a/bin/python bench/arm/one.py df $q 2000000
+            echo -n "datafusion56      "; $t b/bin/python bench/arm/one.py df $q 2000000
+            echo -n "duxxdb            "; $t a/bin/python bench/arm/one.py duxxdb $q 2000000
+            echo -n "duxxdb+mimalloc   "; LD_PRELOAD=$MI $t a/bin/python bench/arm/one.py duxxdb $q 2000000
+            echo -n "duxxdb+jemalloc   "; LD_PRELOAD=$JE $t a/bin/python bench/arm/one.py duxxdb $q 2000000
+            done
+          done
+      - name: Where the time goes
+        if: always()
+        run: |
+          sudo sysctl -q kernel.perf_event_paranoid=-1 kernel.kptr_restrict=0
+          for e in "a duxxdb" "b df"; do set -- $e; perf record -q -F 499 -g -o p.$1 taskset -c 0,1 $1/bin/python bench/arm/one.py $2 group 2000000 || true
+          perf report -i p.$1 --no-children --sort dso,symbol -g none --stdio 2>/dev/null | grep -v "^#" | head -25; done
