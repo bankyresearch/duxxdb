@@ -746,9 +746,12 @@ async fn memory_and_time_limits_hold() {
     ] {
         let e = error(&s, &sql).await;
         assert!(matches!(e, Error::MemoryLimit), "{sql}: {e:?}");
+        // What it held is freed a little later, and the next one needs it.
+        until_idle(&engine).await;
     }
     let sql = format!("SELECT max(time_bucket('45 minutes', t, 'Asia/Kolkata')) FROM {from}");
-    assert!(matches!(error(&s, &sql).await, Error::Timeout));
+    let e = error(&s, &sql).await;
+    assert!(matches!(e, Error::Timeout), "{e:?}");
     until_idle(&engine).await;
 }
 
