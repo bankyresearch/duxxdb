@@ -146,10 +146,11 @@ create/verify/restore provides consistent filesystem snapshots.
 | `duxx-mcp` | MCP stdio JSON-RPC server (Claude / Cline / any MCP agent) |
 | `duxx-cli` | Interactive shell + worked examples |
 | `duxx-bench` | Criterion benchmarks |
-| `duxx-analytics` | **Experimental.** Read-only SQL over Parquet, joined with hybrid recall. Reads from `duxx-memory`; nothing depends on it |
+| `duxx-analytics` | **Experimental.** Read-only SQL over Parquet, joined with hybrid recall. Reads from `duxx-memory`; only its Python package depends on it |
 
 `bindings/python` (PyO3, abi3 wheel) and `bindings/node` (napi-rs) wrap the
-embedded engine.
+embedded engine. `bindings/python-analytics` wraps `duxx-analytics` and is a
+separate, unpublished package.
 
 ---
 
@@ -319,12 +320,11 @@ Their engineering status and roadmap are tracked as issues in the
   are DuxxDB Cloud.
 - SQL or analytics **in the memory store and its servers**. Retrieval there is
   via the agent primitives and hybrid recall, not a SQL parser, and RESP, gRPC,
-  MCP and the bindings have no SQL command.
+  MCP and the `duxxdb` bindings have no SQL command.
 
 Analytics is a separate, experimental part: the `duxx-analytics` crate, a
-read-only SQL engine a Rust program can embed. It queries Parquet files and can
-join them with a memory search. No other crate depends on it, so the servers do
-not contain it. It is not a dashboard, a warehouse or a replacement for the
+read-only SQL engine that a Rust or Python program can embed. It queries Parquet files and can
+join them with a memory search. The servers do not contain it. It is not a dashboard, a warehouse or a replacement for the
 tools that read the cold tier. See [ANALYTICS_ENGINE.md](ANALYTICS_ENGINE.md).
 
 ---

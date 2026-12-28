@@ -17,7 +17,7 @@ use object_store::{
     CopyOptions, Error, GetOptions, GetResult, ListResult, MultipartUpload, ObjectMeta,
     ObjectStore, PutMultipartOptions, PutOptions, PutPayload, PutResult, Result,
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::ops::Range;
 use std::sync::{Arc, RwLock};
@@ -60,18 +60,19 @@ impl ObjectStoreRegistry for TableStores {
 #[derive(Debug)]
 pub(crate) struct ReadOnlyStore {
     inner: Arc<dyn ObjectStore>,
-    /// Set for a table that is one file: the only path that may be read.
-    only: Option<Path>,
+    /// Set for a table made of named files: the only paths that may be read.
+    only: Option<Arc<HashSet<Path>>>,
 }
 
 impl ReadOnlyStore {
-    pub(crate) fn new(inner: Arc<dyn ObjectStore>, only: Option<Path>) -> Self {
+    pub(crate) fn new(inner: Arc<dyn ObjectStore>, only: Option<HashSet<Path>>) -> Self {
+        let only = only.map(Arc::new);
         Self { inner, only }
     }
 
     fn check(&self, location: &Path) -> Result<()> {
         match &self.only {
-            Some(only) if only != location => Err(hidden("path outside the table")),
+            Some(only) if !only.contains(location) => Err(hidden("path outside the table")),
             _ => Ok(()),
         }
     }
@@ -142,7 +143,7 @@ impl ObjectStore for ReadOnlyStore {
             .list(prefix)
             .map_err(clean)
             .try_filter(move |m| {
-                let keep = only.as_ref().is_none_or(|o| *o == m.location);
+                let keep = only.as_ref().is_none_or(|o| o.contains(&m.location));
                 futures::future::ready(keep)
             })
             .boxed()
@@ -156,7 +157,7 @@ impl ObjectStore for ReadOnlyStore {
             .map_err(clean)?;
         if let Some(only) = &self.only {
             found.common_prefixes.clear();
-            found.objects.retain(|m| m.location == *only);
+            found.objects.retain(|m| only.contains(&m.location));
         }
         Ok(found)
     }

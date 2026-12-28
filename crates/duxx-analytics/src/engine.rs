@@ -1,16 +1,20 @@
 use crate::catalog::{Catalogs, RegisteredTable, Registry, Visible, CATALOG};
 use crate::memory::{self, Budget};
 use crate::name::DEFAULT_SCHEMA;
+use crate::parquet::{Parquet, Predicates};
 use crate::query::{CancelHandle, Message, Query, Running, Stop};
 use crate::search::{SearchFunction, SearchSource, SEARCH};
 use crate::store::{ReadOnlyStore, TableStores, SCHEME};
 use crate::{statement, AccessPolicy, Error, Name, Result};
 use arrow::datatypes::SchemaRef;
-use datafusion::datasource::file_format::parquet::ParquetFormat;
+use datafusion::catalog::TableProvider;
+use datafusion::datasource::empty::EmptyTable;
+use datafusion::datasource::file_format::parquet::transform_schema_to_view;
 use datafusion::datasource::listing::{
     ListingOptions, ListingTable, ListingTableConfig, ListingTableUrl,
 };
 use datafusion::error::DataFusionError;
+use datafusion::execution::cache::cache_manager::FileStatisticsCache;
 use datafusion::execution::disk_manager::{DiskManagerBuilder, DiskManagerMode};
 use datafusion::execution::memory_pool::{FairSpillPool, GreedyMemoryPool, MemoryPool};
 use datafusion::execution::object_store::ObjectStoreRegistry;
@@ -20,6 +24,9 @@ use datafusion::physical_plan::{execute_stream, SendableRecordBatchStream};
 use datafusion::prelude::SessionConfig;
 use futures::StreamExt;
 use object_store::local::LocalFileSystem;
+use object_store::path::Path as StorePath;
+use std::collections::HashSet;
+use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, RwLock};
@@ -228,12 +235,51 @@ impl Engine {
     /// folder later are read by the next query. Links inside a folder are
     /// followed, so only register folders whose content you control.
     pub async fn register_parquet(&self, name: &str, path: impl AsRef<Path>) -> Result<()> {
+        self.register_table(name, |host| async move {
+            self.open_parquet(&host, path.as_ref()).await
+        })
+        .await
+    }
+
+    /// Make exactly these Parquet files below the folder `root` readable as
+    /// the table `name`, and no other file next to them.
+    ///
+    /// This is how to read one version of a table whose format keeps a list of
+    /// its files, such as Delta Lake or Iceberg. Such files may hold rows that
+    /// the format has marked as deleted elsewhere, or leave out columns whose
+    /// values are in folder names. This engine cannot know that, so the caller
+    /// must not pass them.
+    ///
+    /// `files` are relative to `root`, with `/` between folders. No file is
+    /// opened now: `schema` gives the columns. A column that a file does not
+    /// have is null for its rows, and a file that is missing makes the query
+    /// fail. An empty list is a table without rows.
+    pub async fn register_parquet_files(
+        &self,
+        name: &str,
+        root: impl AsRef<Path>,
+        files: &[impl AsRef<str>],
+        schema: SchemaRef,
+    ) -> Result<()> {
+        self.register_table(name, |host| async move {
+            self.open_files(&host, root.as_ref(), files, schema)
+        })
+        .await
+    }
+
+    /// Register what `open` makes for the host part of a new address. Leaves
+    /// nothing behind when that fails.
+    async fn register_table<F, T>(&self, name: &str, open: F) -> Result<()>
+    where
+        F: FnOnce(String) -> T,
+        T: Future<Output = Result<Arc<dyn TableProvider>>>,
+    {
         let name = Name::parse(name)?;
         if self.registry().tables.contains_key(&name) {
             return Err(taken(&name));
         }
         let host = format!("t{}", self.inner.next_store.fetch_add(1, Ordering::Relaxed));
-        let table = self.open_parquet(&host, path.as_ref()).await;
+        let table = open(host.clone()).await;
         let result = table.and_then(|provider| {
             self.change(|registry| {
                 if registry.tables.contains_key(&name) {
@@ -252,55 +298,93 @@ impl Engine {
         result
     }
 
-    async fn open_parquet(&self, host: &str, path: &Path) -> Result<Arc<ListingTable>> {
-        let problem = |why: String| Error::Setup(format!("{}: {why}", path.display()));
-        let full = std::fs::canonicalize(path).map_err(|e| problem(e.to_string()))?;
-        let mut url = Url::parse(&format!("{SCHEME}://{host}/")).expect("a valid address");
-        let (root, only, extension) = if full.is_dir() {
-            (full.as_path(), None, ".parquet")
+    fn open_files(
+        &self,
+        host: &str,
+        root: &Path,
+        files: &[impl AsRef<str>],
+        schema: SchemaRef,
+    ) -> Result<Arc<dyn TableProvider>> {
+        if schema.fields().is_empty() {
+            return Err(problem(root, "a table needs at least one column"));
+        }
+        // As for a folder: text is read without copying it.
+        let schema = Arc::new(transform_schema_to_view(&schema));
+        let root = std::fs::canonicalize(root).map_err(|e| problem(root, e))?;
+        if !root.is_dir() {
+            return Err(problem(&root, "not a folder"));
+        }
+        if files.is_empty() {
+            return Ok(Arc::new(EmptyTable::new(schema)));
+        }
+        let base = address(host);
+        let mut only = HashSet::with_capacity(files.len());
+        let mut addresses = Vec::with_capacity(files.len());
+        for file in files {
+            let file = file.as_ref();
+            let (url, path) = file_address(&base, file).map_err(|why| problem(&root, why))?;
+            if !only.insert(path) {
+                return Err(problem(&root, format!("{file} is listed twice")));
+            }
+            addresses.push(ListingTableUrl::try_new(url, None).map_err(setup)?);
+        }
+        self.add_store(&base, &root, Some(only))?;
+        let config = ListingTableConfig::new_with_multi_paths(addresses)
+            .with_listing_options(parquet_options(""))
+            .with_schema(schema)
+            .with_expr_adapter_factory(Arc::new(Predicates));
+        let table = ListingTable::try_new(config).map_err(setup)?;
+        Ok(Arc::new(table.with_cache(self.statistics())))
+    }
+
+    async fn open_parquet(&self, host: &str, path: &Path) -> Result<Arc<dyn TableProvider>> {
+        let full = std::fs::canonicalize(path).map_err(|e| problem(path, e))?;
+        let base = address(host);
+        let (root, url, only, extension) = if full.is_dir() {
+            (full.as_path(), base.clone(), None, ".parquet")
         } else {
             let (Some(root), Some(file)) = (full.parent(), full.file_name()) else {
-                return Err(problem("not a file or folder".into()));
+                return Err(problem(path, "not a file or folder"));
             };
             let file = file
                 .to_str()
-                .ok_or_else(|| problem("the file name is not valid Unicode".into()))?;
-            url.path_segments_mut()
-                .expect("the address has a path")
-                .pop_if_empty()
-                .push(file);
-            let only = object_store::path::Path::from_url_path(url.path())
-                .map_err(|e| problem(e.to_string()))?;
-            (root, Some(only), "")
+                .ok_or_else(|| problem(path, "the file name is not valid Unicode"))?;
+            let (url, only) = file_address(&base, file).map_err(|why| problem(path, why))?;
+            (root, url, Some(HashSet::from([only])), "")
         };
-        let files = LocalFileSystem::new_with_prefix(root).map_err(|e| problem(e.to_string()))?;
-        self.inner
-            .stores
-            .register_store(&url, Arc::new(ReadOnlyStore::new(Arc::new(files), only)));
+        self.add_store(&base, root, only)?;
 
-        let options =
-            ListingOptions::new(Arc::new(ParquetFormat::default())).with_file_extension(extension);
+        let options = parquet_options(extension);
         let address = ListingTableUrl::try_new(url, None).map_err(setup)?;
         let state = self.inner.base.clone();
-        let statistics = self.inner.env.cache_manager.get_file_statistic_cache();
+        let statistics = self.statistics();
         let open = async move {
             let schema = options.infer_schema(&state, &address).await?;
             let config = ListingTableConfig::new(address)
                 .with_listing_options(options)
-                .with_schema(schema);
+                .with_schema(schema)
+                .with_expr_adapter_factory(Arc::new(Predicates));
             Ok::<_, DataFusionError>(ListingTable::try_new(config)?.with_cache(statistics))
         };
         let table = self.inner.workers.get().spawn(open).await;
         let table = table
             .map_err(|_| Error::Internal)?
-            .map_err(|e| problem(format!("not readable as Parquet: {e}")))?;
-        if datafusion::catalog::TableProvider::schema(&table)
-            .fields()
-            .is_empty()
-        {
-            return Err(problem("no .parquet files with columns found".into()));
+            .map_err(|e| problem(path, format!("not readable as Parquet: {e}")))?;
+        if table.schema().fields().is_empty() {
+            return Err(problem(path, "no .parquet files with columns found"));
         }
         Ok(Arc::new(table))
+    }
+
+    fn add_store(&self, base: &Url, root: &Path, only: Option<HashSet<StorePath>>) -> Result<()> {
+        let files = LocalFileSystem::new_with_prefix(root).map_err(|e| problem(root, e))?;
+        let store = ReadOnlyStore::new(Arc::new(files), only);
+        self.inner.stores.register_store(base, Arc::new(store));
+        Ok(())
+    }
+
+    fn statistics(&self) -> Option<Arc<FileStatisticsCache>> {
+        self.inner.env.cache_manager.get_file_statistic_cache()
     }
 
     /// Make a memory store searchable from SQL as `search('name', ...)`.
@@ -376,6 +460,36 @@ impl std::fmt::Debug for Engine {
 
 fn setup(e: DataFusionError) -> Error {
     Error::Setup(e.strip_backtrace())
+}
+
+fn problem(path: &Path, why: impl std::fmt::Display) -> Error {
+    Error::Setup(format!("{}: {why}", path.display()))
+}
+
+/// The private address of a table's folder.
+fn address(host: &str) -> Url {
+    Url::parse(&format!("{SCHEME}://{host}/")).expect("a valid address")
+}
+
+fn parquet_options(extension: &str) -> ListingOptions {
+    ListingOptions::new(Arc::new(Parquet::default())).with_file_extension(extension)
+}
+
+/// The address and the store path of `file`, given relative to the folder at
+/// `base`. Refuses anything that could lead out of that folder.
+fn file_address(base: &Url, file: &str) -> Result<(Url, StorePath), String> {
+    // On Windows, `\\` separates folders and `:` names a drive or a hidden stream.
+    let bad = |c| c == '\0' || (cfg!(windows) && (c == '\\' || c == ':'));
+    if file.contains(bad) || file.split('/').any(|part| ["", ".", ".."].contains(&part)) {
+        return Err(format!("{file:?} is not a usable file name"));
+    }
+    let mut url = base.clone();
+    url.path_segments_mut()
+        .expect("the address has a path")
+        .pop_if_empty()
+        .extend(file.split('/'));
+    let path = StorePath::from_url_path(url.path()).map_err(|e| e.to_string())?;
+    Ok((url, path))
 }
 
 fn taken(name: &Name) -> Error {

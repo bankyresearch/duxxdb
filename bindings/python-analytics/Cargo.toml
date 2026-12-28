@@ -1,0 +1,25 @@
+[package]
+name = "duxxdb-analytics-py"
+description = "Python package for the experimental DuxxDB analytics engine."
+version.workspace = true
+edition.workspace = true
+# DataFusion needs it, as in duxx-analytics.
+rust-version = "1.95"
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lib]
+# maturin builds it as "duxxdb_analytics._native".
+name = "duxxdb_analytics"
+crate-type = ["cdylib"]
+# There is nothing to test without Python; see tests/.
+test = false
+doctest = false
+
+[dependencies]
+duxx-analytics.workspace = true
+arrow = { workspace = true, features = ["ffi"] }
+futures.workspace = true
+pyo3.workspace = true

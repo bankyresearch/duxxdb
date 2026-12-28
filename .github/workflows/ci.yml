@@ -43,10 +43,10 @@ jobs:
           shared-key: test-${{ matrix.os }}
 
       - name: cargo build --workspace
-        run: cargo build --workspace --all-targets --exclude duxxdb-py
+        run: cargo build --workspace --all-targets --exclude duxxdb-py --exclude duxxdb-analytics-py
 
       - name: cargo test --workspace
-        run: cargo test --workspace --exclude duxxdb-py
+        run: cargo test --workspace --exclude duxxdb-py --exclude duxxdb-analytics-py
 
   # -----------------------------------------------------------------
   # Lint + format check, Linux only (fastest path to feedback).
@@ -205,6 +205,36 @@ jobs:
       - name: Tests
         working-directory: integrations/python
         run: pytest -v
+
+  # -----------------------------------------------------------------
+  # The Python package of the analytics engine: build the wheel and run
+  # its tests. Link-time optimisation is off, to save time and memory.
+  # -----------------------------------------------------------------
+  python-analytics:
+    name: python analytics package
+    runs-on: ubuntu-latest
+    env:
+      CARGO_PROFILE_RELEASE_LTO: 'off'
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
+      CARGO_PROFILE_RELEASE_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: python-analytics-ubuntu
+      - run: pip install maturin
+      - name: Build + install the wheel
+        working-directory: bindings/python-analytics
+        run: |
+          maturin build --release
+          pip install "$(ls ../../target/wheels/duxxdb_analytics-*.whl)[test]"
+      - name: Run its tests
+        working-directory: bindings/python-analytics
+        run: pytest tests -v
 
   # -----------------------------------------------------------------
   # Build the maturin wheel and run the embedded-primitive Python

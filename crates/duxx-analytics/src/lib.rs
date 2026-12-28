@@ -5,7 +5,7 @@
 //! Parquet files and lets a query join them with DuxxDB's hybrid (vector plus
 //! keyword) memory search.
 //!
-//! No other DuxxDB crate depends on this one; the memory store and its
+//! Only its Python package depends on this crate; the memory store and its
 //! servers are unaffected by it. The design and its limits are described in
 //! `docs/ANALYTICS_ENGINE.md`.
 //!
@@ -46,6 +46,7 @@ mod engine;
 mod error;
 mod memory;
 mod name;
+mod parquet;
 mod policy;
 mod query;
 mod search;

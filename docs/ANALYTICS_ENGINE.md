@@ -12,8 +12,8 @@ GROUP BY o.city
 ORDER BY value DESC;
 ```
 
-The memory store does not change. RESP, gRPC, MCP and the bindings have no SQL
-command, no other crate depends on this one, and the servers do not contain it.
+The memory store does not change. RESP, gRPC, MCP and the `duxxdb`
+packages have no SQL command, and the servers do not contain it.
 The API may change in any release.
 
 ## Try it
@@ -24,6 +24,9 @@ cargo run -p duxx-analytics --example query -- "SELECT count(*) FROM data" my.pa
 ```
 
 The [crate documentation](../crates/duxx-analytics/src/lib.rs) shows the Rust API.
+
+There is a [Python package](../bindings/python-analytics/README.md) too. It is not
+on PyPI, and cannot search memories yet.
 
 ## What comes from DataFusion and what is ours
 
@@ -41,6 +44,8 @@ This crate adds:
 | `AccessPolicy` | The host decides, per session, which names exist. |
 | Statement check | Lets reading through and refuses the rest. |
 | Table stores | Give a query access to registered files and to no others. |
+| Exact file lists | Read one version of a Delta Lake or Iceberg table, from the list of files its format gives. |
+| Floating point columns | Keep "not a number" where DataFusion loses it. See below. |
 | Limits | Memory, threads, queries at once, time, search size, disk use, and cancelling. |
 
 No DataFusion type appears in the public API, so parts below it can be replaced
@@ -70,6 +75,22 @@ without breaking callers. Arrow types do appear.
   registered with the source embeds the text.
 - Searching from SQL does not count as a use of the memory, so it does not
   change what the store keeps.
+
+## Tables
+
+`Engine::register_parquet` takes a file or a folder. For a folder, files that
+come later are read too. `Engine::register_parquet_files` takes a folder, the
+names of files in it and the columns. It reads those files and no others, and
+fails when one is missing. That is enough to read one version of a Delta Lake or
+Iceberg table, unless the table has partitions or marks deleted rows outside its
+data files. The engine cannot see that, so the caller must check.
+
+**Not a number.** Parquet files keep the lowest and highest value of each column,
+and for floating point columns these leave out NaN. DataFusion 56 trusts them:
+a file with 1.5, NaN and 1.5 comes back as 1.5 three times, and `x > 1.5` skips
+it although NaN counts as higher than every number. This engine does not use
+those values for floating point columns (`src/parquet.rs`). The price is that a
+condition on such a column no longer skips parts of files.
 
 ## Access
 
@@ -172,6 +193,7 @@ This has a price:
 Other limits of this version:
 
 - Local Parquet only. Columns are fixed when a table is registered.
+- A hash join must fit in memory; only sorting and grouping can use the disk.
 - Folder names like `year=2026` do not become columns.
 - Links inside a registered folder are followed.
 - The crate needs Rust 1.95, because DataFusion 56 does. The rest of the workspace is unaffected.
@@ -218,9 +240,10 @@ the rows.
 Roughly in this order. Each should come with tests and measurements.
 
 1. **Tables with history**: Delta Lake or Iceberg. The `deltalake` crate
-   currently works with DataFusion 55, so this waits for a matching release or
-   starts with Iceberg.
-2. **A Python package**, separate from the existing one, which should not grow.
+   currently works with DataFusion 55, so for now the caller reads the list of
+   files and passes it on.
+2. **Views, and rows that are not in files**, such as those of an operational
+   database.
 3. **Object storage** (S3 and compatible), through the same per-table stores.
 4. **Filters inside search**: pass `WHERE kind = ...` to the store's own filter
    so that `k` counts matching rows.

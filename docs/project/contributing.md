@@ -39,17 +39,17 @@ rustup component add clippy rustfmt
 These are the commands CI runs on Linux, macOS and Windows:
 
 ```bash
-cargo build --workspace --all-targets --exclude duxxdb-py
-cargo test  --workspace --exclude duxxdb-py
+cargo build --workspace --all-targets --exclude duxxdb-py --exclude duxxdb-analytics-py
+cargo test  --workspace --exclude duxxdb-py --exclude duxxdb-analytics-py
 ```
 
-The Python binding crate (`duxxdb-py`) is excluded because it links
-against Python; CI checks it separately with `cargo check -p duxxdb-py`.
+The Python crates (`duxxdb-py` and `duxxdb-analytics-py`) are excluded
+because they link against Python; CI builds and tests them separately.
 
 On Windows with the GNU toolchain, use the wrapper, which sets up `PATH`:
 
 ```bash
-scripts/build.sh test --workspace --exclude duxxdb-py
+scripts/build.sh test --workspace --exclude duxxdb-py --exclude duxxdb-analytics-py
 ```
 
 With MSVC, `scripts\build.bat` loads the Visual Studio environment first.
@@ -74,7 +74,7 @@ cargo build --release -p duxx-server -p duxx-grpc -p duxx-mcp -p duxx-coldtier
 ```bash
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace --exclude duxxdb-py
+cargo test --workspace --exclude duxxdb-py --exclude duxxdb-analytics-py
 ```
 
 CI also runs `cargo audit` for known vulnerabilities in dependencies, and

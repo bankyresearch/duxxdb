@@ -1,0 +1,252 @@
+"""The package as a Python program sees it. The engine itself is tested in Rust,
+in crates/duxx-analytics/tests."""
+
+import gc
+import math
+import threading
+import time
+
+import duxxdb_analytics as da
+import pyarrow as pa
+import pyarrow.parquet as pq
+import pytest
+
+SLOW = "SELECT count(*) FROM generate_series(1, 200000) a, generate_series(1, 200000) b"
+
+
+def orders(first, last):
+    ids = range(first, last)
+    return pa.table({
+        "id": pa.array(ids, pa.int64()),
+        "city": pa.array(["Pune", "Delhi", None][i % 3] for i in ids),
+        "amount": pa.array([i * 1.5 for i in ids], pa.float64()),
+    })
+
+
+@pytest.fixture
+def data(tmp_path):
+    folder = tmp_path / "orders"
+    folder.mkdir()
+    pq.write_table(orders(0, 10), folder / "a.parquet")
+    pq.write_table(orders(10, 30), folder / "b.parquet")
+    pq.write_table(orders(0, 5), tmp_path / "secret.parquet")
+    return tmp_path
+
+
+@pytest.fixture
+def engine(data):
+    engine = da.Engine(threads=2)
+    engine.register_parquet("orders", data / "orders")
+    engine.register_parquet("secret", str(data / "secret.parquet"))
+    return engine
+
+
+def until_idle(engine):
+    end = time.monotonic() + 20
+    while engine.active_queries:
+        assert time.monotonic() < end, "a query is still running"
+        time.sleep(0.01)
+
+
+def test_rows_go_to_an_arrow_library(engine):
+    rows = engine.session(["orders"]).query(
+        "SELECT city, count(*) AS n FROM orders GROUP BY city ORDER BY city NULLS LAST")
+    assert pa.schema(rows).names == ["city", "n"]
+    assert pa.table(rows).to_pylist() == [
+        {"city": "Delhi", "n": 10}, {"city": "Pune", "n": 10}, {"city": None, "n": 10}]
+    with pytest.raises(ValueError, match="already read"):
+        pa.table(rows)
+
+
+def test_rows_can_be_read_in_a_loop(engine):
+    rows = engine.session(["orders"]).query("SELECT * FROM generate_series(1, 50000)")
+    sizes, total = [], 0
+    for batch in rows:
+        sizes.append(len(batch))
+        total += sum(pa.record_batch(batch).column(0).to_pylist())
+    assert sum(sizes) == 50000 and len(sizes) > 1
+    assert total == 50000 * 50001 // 2
+    assert list(rows) == []
+
+
+def test_types_and_empty_results_arrive_whole(engine):
+    session = engine.session([])
+    row = pa.table(session.query(
+        "SELECT md5('a') m, 1::bigint i, 1.25::decimal(10, 2) d, DATE '2026-02-03' day, 'नमस्ते' t,"
+        " TIMESTAMP '2026-02-03 04:05:06' at, [1, NULL] l, 'NaN'::double n, NULL::int z"
+    )).to_pylist()[0]
+    assert math.isnan(row.pop("n"))
+    assert {k: str(v) for k, v in row.items()} == {
+        "m": "0cc175b9c0f1b6a831c399e269772661", "i": "1", "d": "1.25", "day": "2026-02-03", "t": "नमस्ते",
+        "at": "2026-02-03 04:05:06", "l": "[1, None]", "z": "None"}
+    empty = pa.table(session.query("SELECT 1 AS x WHERE false"))
+    assert (empty.num_rows, empty.column_names) == (0, ["x"])
+
+
+def test_a_session_sees_only_its_tables(engine):
+    assert engine.tables == ["public.orders", "public.secret"]
+    session = engine.session(["Orders"])
+    assert session.tables == ["public.orders"]
+    with pytest.raises(da.SqlError) as hidden:
+        session.query("SELECT * FROM secret")
+    with pytest.raises(da.SqlError) as missing:
+        session.query("SELECT * FROM nosuch")
+    assert str(hidden.value).replace("secret", "nosuch") == str(missing.value)
+    shown = pa.table(session.query("SELECT table_name FROM information_schema.tables"))
+    assert "secret" not in shown["table_name"].to_pylist()
+    with pytest.raises(da.SqlError):
+        engine.session([]).query("SELECT * FROM orders")
+
+
+@pytest.mark.parametrize("sql", [
+    "DROP TABLE orders", "CREATE TABLE x AS SELECT 1", "SET a = 1",
+    "COPY orders TO 'x.parquet'", "INSERT INTO orders VALUES (1, 'x', 2)",
+])
+def test_only_reading_is_allowed(engine, sql):
+    with pytest.raises(da.RefusedError):
+        engine.session(["orders"]).query(sql)
+
+
+def test_errors_have_their_own_kinds(engine, data):
+    session = engine.session(["orders"])
+    with pytest.raises(da.SqlError):
+        session.query("SELEC 1")
+    with pytest.raises(da.ExecutionError):
+        list(session.query("SELECT 1 / (id - 20) FROM orders"))
+    # Read by an Arrow library, the error is of that library, with the same text.
+    with pytest.raises(Exception, match="(?i)divide by zero"):
+        pa.table(session.query("SELECT 1 / (id - 20) FROM orders"))
+    with pytest.raises(da.SetupError):
+        engine.register_parquet("x", data / "missing.parquet")
+    with pytest.raises(da.SetupError):
+        engine.session(["not a name"])
+    (data / "orders" / "a.parquet").write_bytes(b"broken")
+    with pytest.raises(da.StorageError) as failed:
+        list(session.query("SELECT sum(amount) FROM orders"))
+    assert str(data) not in str(failed.value)
+    for kind in ("SetupError", "RefusedError", "StorageError", "CancelledError"):
+        assert issubclass(getattr(da, kind), da.AnalyticsError)
+
+
+def test_files_are_named_exactly(data):
+    engine = da.Engine()
+    schema = pa.schema([("id", pa.int64()), ("city", pa.string()), ("later", pa.int32())])
+    engine.register_files("one", data / "orders", ["b.parquet"], schema)
+    engine.register_files("none", data / "orders", [], schema)
+    session = engine.session(engine.tables)
+    got = pa.table(session.query("SELECT count(*) n, min(id) low, count(later) l FROM one"))
+    assert got.to_pylist() == [{"n": 20, "low": 10, "l": 0}]
+    assert pa.table(session.query("SELECT * FROM none")).num_rows == 0
+    with pytest.raises(da.SetupError):
+        engine.register_files("x", data / "orders", ["../secret.parquet"], schema)
+    with pytest.raises(AttributeError):
+        engine.register_files("x", data / "orders", [], object())
+    assert engine.deregister("one") and not engine.deregister("one")
+
+
+def test_one_version_of_a_delta_table(tmp_path):
+    deltalake = pytest.importorskip("deltalake")
+    path = str(tmp_path / "t")
+    deltalake.write_deltalake(path, orders(0, 10))
+    deltalake.write_deltalake(path, orders(10, 30), mode="append")
+    deltalake.write_deltalake(path, orders(0, 3), mode="overwrite")
+    engine = da.Engine()
+    for version in range(3):
+        table = deltalake.DeltaTable(path, version=version)
+        files = pa.table(table.get_add_actions(flatten=True))["path"].to_pylist()
+        engine.register_files(f"v{version}", path, files, table.schema().to_arrow())
+    session = engine.session(engine.tables)
+    got = [pa.table(session.query(f"SELECT count(*) n FROM v{v}"))["n"][0].as_py()
+           for v in range(3)]
+    assert got == [10, 30, 3]
+
+
+def test_the_time_limit_ends_a_query():
+    session = da.Engine(threads=2, seconds=0.3).session([])
+    start = time.monotonic()
+    with pytest.raises(da.TimeLimitError):
+        list(session.query(SLOW))
+    assert time.monotonic() - start < 10
+
+
+@pytest.mark.parametrize("seconds", [-1, math.nan, math.inf])
+def test_limits_must_make_sense(seconds, tmp_path):
+    with pytest.raises(ValueError):
+        da.Engine(seconds=seconds)
+    with pytest.raises(ValueError):
+        da.Engine(spill_dir=tmp_path)
+    with pytest.raises(da.SetupError):
+        da.Engine(threads=0)
+
+
+def test_the_memory_limit_and_the_disk(tmp_path):
+    sql = ("SELECT count(*) n FROM (SELECT DISTINCT value * 7919 % 1000003 AS x, 'some text ' || value"
+           " FROM generate_series(1, 1000000))")
+    small = {"memory_bytes": 32 * 1024**2, "threads": 2}
+    with pytest.raises(da.MemoryLimitError):
+        list(da.Engine(**small).session([]).query(sql))
+    roomy = da.Engine(**small, spill_dir=tmp_path, spill_bytes=1024**3)
+    assert pa.table(roomy.session([]).query(sql))["n"].to_pylist() == [1000000]
+
+
+def test_a_query_can_be_cancelled_while_other_threads_run(engine):
+    cancel = da.CancelHandle()
+    failed = []
+
+    def run():
+        try:
+            list(engine.session([]).query(SLOW, cancel=cancel))
+        except da.AnalyticsError as e:
+            failed.append(e)
+
+    thread = threading.Thread(target=run)
+    thread.start()
+    # This thread keeps running, so the wait does not hold Python's lock.
+    end = time.monotonic() + 20
+    while not engine.active_queries and time.monotonic() < end:
+        time.sleep(0.01)
+    cancel.cancel()
+    thread.join(20)
+    assert not thread.is_alive() and isinstance(failed[0], da.CancelledError)
+
+
+def test_dropped_rows_stop_their_query(engine):
+    session = engine.session([])
+    rows = session.query("SELECT * FROM generate_series(1, 1000000000)")
+    next(rows)
+    rows.close()
+    until_idle(engine)
+    rows = session.query("SELECT * FROM generate_series(1, 1000000000)")
+    stream = pa.RecordBatchReader.from_stream(rows)
+    stream.read_next_batch()
+    del rows, stream
+    gc.collect()
+    until_idle(engine)
+
+
+def test_many_threads_at_once(engine):
+    wrong = []
+
+    def ask(n):
+        session = engine.session(["orders"])
+        for _ in range(25):
+            got = pa.table(session.query(f"SELECT count(*) c FROM orders WHERE id < {n}"))
+            if got["c"].to_pylist() != [n]:
+                wrong.append(got)
+
+    threads = [threading.Thread(target=ask, args=(n,)) for n in range(1, 13)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(60)
+    assert not wrong and not any(t.is_alive() for t in threads)
+    until_idle(engine)
+
+
+def test_data_outlives_the_engine(data):
+    engine = da.Engine()
+    engine.register_parquet("orders", data / "orders")
+    rows = engine.session(["orders"]).query("SELECT id FROM orders ORDER BY id")
+    del engine
+    gc.collect()
+    assert pa.table(rows)["id"].to_pylist() == list(range(30))
