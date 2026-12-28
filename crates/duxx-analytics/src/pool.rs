@@ -15,7 +15,8 @@ use datafusion::execution::memory_pool::{
     MemoryConsumer, MemoryLimit, MemoryPool, MemoryReservation,
 };
 use std::fmt;
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard};
+use tokio_util::sync::{CancellationToken, DropGuard};
 
 #[derive(Debug)]
 pub(crate) struct SharedPool {
@@ -139,10 +140,84 @@ impl MemoryPool for SharedPool {
     }
 }
 
+/// The pool as one try of a query sees it.
+///
+/// The tasks of a try end a little after its rows are dropped, and hold memory
+/// until then. Each task and each piece of memory refers to this pool, so when
+/// it is dropped, nothing of the try is left.
+#[derive(Debug)]
+pub(crate) struct TryPool {
+    pool: Arc<dyn MemoryPool>,
+    _gone: DropGuard,
+}
+
+impl TryPool {
+    /// The pool, and a token that is cancelled once nothing uses it any more.
+    pub(crate) fn new(pool: Arc<dyn MemoryPool>) -> (Arc<Self>, CancellationToken) {
+        let gone = CancellationToken::new();
+        let _gone = gone.clone().drop_guard();
+        (Arc::new(Self { pool, _gone }), gone)
+    }
+}
+
+impl fmt::Display for TryPool {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.pool.fmt(f)
+    }
+}
+
+impl MemoryPool for TryPool {
+    fn name(&self) -> &str {
+        self.pool.name()
+    }
+
+    fn register(&self, consumer: &MemoryConsumer) {
+        self.pool.register(consumer);
+    }
+
+    fn unregister(&self, consumer: &MemoryConsumer) {
+        self.pool.unregister(consumer);
+    }
+
+    fn grow(&self, reservation: &MemoryReservation, additional: usize) {
+        self.pool.grow(reservation, additional);
+    }
+
+    fn shrink(&self, reservation: &MemoryReservation, shrink: usize) {
+        self.pool.shrink(reservation, shrink);
+    }
+
+    fn try_grow(&self, reservation: &MemoryReservation, additional: usize) -> Result<()> {
+        self.pool.try_grow(reservation, additional)
+    }
+
+    fn reserved(&self) -> usize {
+        self.pool.reserved()
+    }
+
+    fn memory_limit(&self) -> MemoryLimit {
+        self.pool.memory_limit()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Arc;
+
+    #[test]
+    fn a_try_is_over_when_its_last_memory_is_free() {
+        let shared: Arc<dyn MemoryPool> = Arc::new(SharedPool::new(100, 10));
+        let (pool, gone) = TryPool::new(shared.clone());
+        let pool: Arc<dyn MemoryPool> = pool;
+        let held = MemoryConsumer::new("test").register(&pool);
+        held.try_grow(60).unwrap();
+        drop(pool);
+        assert!(!gone.is_cancelled());
+        assert_eq!(shared.reserved(), 60);
+        drop(held);
+        assert!(gone.is_cancelled());
+        assert_eq!(shared.reserved(), 0);
+    }
 
     #[test]
     fn steps_that_cannot_use_the_disk_always_find_room() {
