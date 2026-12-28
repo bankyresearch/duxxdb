@@ -2,7 +2,7 @@ use crate::catalog::{Catalogs, RegisteredTable, Registry, View, Visible, CATALOG
 use crate::memory::{self, Budget};
 use crate::name::DEFAULT_SCHEMA;
 use crate::parquet::{Parquet, Predicates};
-use crate::pool::SharedPool;
+use crate::pool::{SharedPool, TryPool};
 use crate::query::{CancelHandle, Message, Query, Running, Stop};
 use crate::rows::{RowSource, Rows};
 use crate::search::{SearchFunction, SearchSource, SEARCH};
@@ -25,7 +25,7 @@ use datafusion::execution::disk_manager::{DiskManagerBuilder, DiskManagerMode};
 use datafusion::execution::memory_pool::{GreedyMemoryPool, MemoryPool};
 use datafusion::execution::object_store::ObjectStoreRegistry;
 use datafusion::execution::runtime_env::{RuntimeEnv, RuntimeEnvBuilder};
-use datafusion::execution::{FunctionRegistry, SessionState, SessionStateBuilder};
+use datafusion::execution::{FunctionRegistry, SessionState, SessionStateBuilder, TaskContext};
 use datafusion::logical_expr::LogicalPlan;
 use datafusion::physical_plan::joins::HashJoinExec;
 use datafusion::physical_plan::stream::RecordBatchStreamAdapter;
@@ -798,11 +798,11 @@ async fn run(
     let started = if explain {
         plan_text(&state, &visible, &budget, &sql)
             .await
-            .map(|rows| (rows, false))
+            .map(|rows| (rows, false, CancellationToken::new()))
     } else {
         start(&state, &visible, &budget, &sql, stopped.clone()).await
     };
-    let (mut rows, hashes) = match started {
+    let (mut rows, hashes, gone) = match started {
         Ok(started) => started,
         Err(e) => {
             let _ = planned.send(Err(e));
@@ -819,10 +819,13 @@ async fn run(
         let batch = match batch.map_err(Error::from) {
             Err(Error::MemoryLimit) if again => {
                 again = false;
-                drop(rows); // and with it the memory
+                // The first try holds memory until its tasks have ended. A
+                // timeout or a cancel ends this wait too.
+                drop(rows);
+                gone.cancelled().await;
                 sort_to_join(&mut state, budget.limit());
                 match start(&state, &visible, &budget, &sql, stopped.clone()).await {
-                    Ok((sorted, _)) => {
+                    Ok((sorted, ..)) => {
                         rows = sorted;
                         continue;
                     }
@@ -893,14 +896,15 @@ async fn plan_text(
     Ok(Box::pin(RecordBatchStreamAdapter::new(schema, rows)))
 }
 
-/// Also says whether the plan joins by hashing.
+/// The rows, whether a join keeps one side in memory, and a token that is
+/// cancelled once the query has let go of all its memory.
 async fn start(
     state: &SessionState,
     visible: &Visible,
     budget: &Budget,
     sql: &str,
     stopped: [CancellationToken; 2],
-) -> Result<(SendableRecordBatchStream, bool)> {
+) -> Result<(SendableRecordBatchStream, bool, CancellationToken)> {
     let plan = optimised(state, visible, budget, statement::parse(sql)?).await?;
     let plan = memory::guard_optimized(plan, budget)?;
     let plan = memory::stoppable_joins(plan, stopped)?;
@@ -910,7 +914,11 @@ async fn start(
         .await?;
     let plan = memory::check_widths(plan, budget)?;
     let hashes = plan.exists(|p| Ok(p.is::<HashJoinExec>()))?;
-    Ok((execute_stream(plan, state.task_ctx())?, hashes))
+    let mut runtime = state.runtime_env().as_ref().clone();
+    let (pool, gone) = TryPool::new(runtime.memory_pool);
+    runtime.memory_pool = pool;
+    let context = TaskContext::from(state).with_runtime(Arc::new(runtime));
+    Ok((execute_stream(plan, Arc::new(context))?, hashes, gone))
 }
 
 async fn watch(
