@@ -163,6 +163,30 @@ async fn spilling_needs_permission_and_stays_in_its_folder() {
     assert!(used_disk, "expected temporary files in the given folder");
 }
 
+/// The first half of a grouping stops collecting when that saves nothing, and
+/// then holds no memory. The second half gets it before it turns to the disk.
+#[tokio::test]
+async fn a_grouping_that_fits_does_not_use_the_disk() {
+    let dir = tempfile::tempdir().unwrap();
+    let engine = Engine::new(Limits {
+        memory_bytes: 256 << 20,
+        threads: 4,
+        spill: Some(Spill {
+            directory: dir.path().to_path_buf(),
+            max_bytes: 1,
+        }),
+        time: Some(Duration::from_secs(120)),
+        ..limits()
+    })
+    .unwrap();
+    let s = engine.session(Arc::new(duxx_analytics::AllowAll));
+    // Far more rows than the first half looks at before it stops, and more
+    // groups than fit into equal shares.
+    let sql = "SELECT count(*) FROM (SELECT k, count(*) FROM (SELECT md5(value::text) AS k
+               FROM generate_series(1, 800000)) GROUP BY k)";
+    assert_eq!(cells(&s, sql).await, [["800000"]]);
+}
+
 #[tokio::test]
 async fn too_little_room_on_the_disk_is_said() {
     let dir = tempfile::tempdir().unwrap();

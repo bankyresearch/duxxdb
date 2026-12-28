@@ -1,0 +1,43 @@
+name: idle memory comparison
+# Temporary: the old and the new sharing of memory, both built for release.
+on:
+  push:
+    branches: [claude/idle-memory-comparison]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  compare:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: ubuntu-24.04-arm, target: aarch64}
+          - {os: ubuntu-latest, target: x86_64}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.12'}
+      - uses: actions/download-artifact@v4
+        with:
+          name: analytics-wheel-${{ matrix.target }}
+          run-id: 52343408768
+          github-token: ${{ github.token }}
+          path: old
+      - uses: PyO3/maturin-action@v1
+        with:
+          working-directory: bindings/python-analytics
+          target: ${{ matrix.target }}
+          manylinux: '2_28'
+          args: --release --locked --out dist
+      - name: Tests of the package
+        run: |
+          python -m venv n && n/bin/pip -q install "$(ls bindings/python-analytics/dist/*.whl)[test]" datafusion==55.0.0
+          python -m venv o && o/bin/pip -q install old/*.whl pyarrow
+          cd bindings/python-analytics && ../../n/bin/python -m pytest -q tests | tail -2
+      - name: Compare
+        run: taskset -c 0,1 python bench/arm/pairs.py 3 o/bin/python n/bin/python
+      - uses: actions/upload-artifact@v4
+        with: {name: "new-wheel-${{ matrix.target }}", path: bindings/python-analytics/dist/*.whl, retention-days: 14}

@@ -6,6 +6,11 @@
 //! the simplest function above it finds no room and fails the query. Here a
 //! quarter is kept for the steps that cannot use the disk.
 //!
+//! `FairSpillPool` also counts steps that hold nothing, such as the first half
+//! of a grouping once it has passed its rows on. The others then go to the disk
+//! while much of the memory is free. Here they may borrow it, as long as every
+//! step that holds nothing would still find its equal share.
+//!
 //! A sort that used the disk then merges its files. That step does not count
 //! as one that can use the disk, but asks for more until it is refused, and
 //! merges in several rounds if it must. So it gets a share too.
@@ -14,6 +19,7 @@ use datafusion::common::{resources_datafusion_err, Result};
 use datafusion::execution::memory_pool::{
     MemoryConsumer, MemoryLimit, MemoryPool, MemoryReservation,
 };
+use std::collections::HashMap;
 use std::fmt;
 use std::sync::{Arc, Mutex, MutexGuard};
 use tokio_util::sync::{CancellationToken, DropGuard};
@@ -31,6 +37,8 @@ struct State {
     /// Steps that can use the disk, and what they hold.
     movers: usize,
     movable: usize,
+    /// The same by step, for those that hold something.
+    busy: HashMap<usize, usize>,
     /// What the other steps hold.
     fixed: usize,
     /// Merges of sorted files. What they hold is part of `fixed`.
@@ -43,11 +51,27 @@ fn merges(consumer: &MemoryConsumer) -> bool {
 }
 
 impl State {
-    fn held(&mut self, reservation: &MemoryReservation) -> &mut usize {
-        if reservation.consumer().can_spill() {
-            &mut self.movable
-        } else {
-            &mut self.fixed
+    fn add(&mut self, reservation: &MemoryReservation, more: usize) {
+        if !reservation.consumer().can_spill() {
+            self.fixed += more;
+        } else if more > 0 {
+            self.movable += more;
+            *self.busy.entry(reservation.consumer().id()).or_default() += more;
+        }
+    }
+
+    fn subtract(&mut self, reservation: &MemoryReservation, less: usize) {
+        if !reservation.consumer().can_spill() {
+            self.fixed -= less;
+            return;
+        }
+        self.movable -= less;
+        let id = reservation.consumer().id();
+        if let Some(held) = self.busy.get_mut(&id) {
+            *held -= less;
+            if *held == 0 {
+                self.busy.remove(&id);
+            }
         }
     }
 }
@@ -95,19 +119,29 @@ impl MemoryPool for SharedPool {
     }
 
     fn grow(&self, reservation: &MemoryReservation, additional: usize) {
-        *self.state().held(reservation) += additional;
+        self.state().add(reservation, additional);
     }
 
     fn shrink(&self, reservation: &MemoryReservation, shrink: usize) {
-        *self.state().held(reservation) -= shrink;
+        self.state().subtract(reservation, shrink);
     }
 
     fn try_grow(&self, reservation: &MemoryReservation, additional: usize) -> Result<()> {
         let mut state = self.state();
         let free = if reservation.consumer().can_spill() {
-            // An equal share each. Who holds more moves something to the disk.
+            // An equal share each, and what idle steps leave over. Who needs
+            // more moves something to the disk.
             let all = self.size - state.fixed.clamp(self.kept(), self.size);
-            (all / state.movers.max(1)).saturating_sub(reservation.size())
+            let share = all / state.movers.max(1);
+            let others = state.busy.len()
+                - usize::from(state.busy.contains_key(&reservation.consumer().id()));
+            let busy = others + 1;
+            let idle = state.movers.saturating_sub(busy);
+            let room = self
+                .size
+                .saturating_sub(state.fixed + state.movable + idle * share);
+            let more = (all / busy).saturating_sub(reservation.size()).min(room);
+            share.saturating_sub(reservation.size()).max(more)
         } else {
             let all = self.size.saturating_sub(state.movable).max(self.kept());
             let free = all.saturating_sub(state.fixed);
@@ -126,7 +160,7 @@ impl MemoryPool for SharedPool {
                 self.size
             ));
         }
-        *state.held(reservation) += additional;
+        state.add(reservation, additional);
         Ok(())
     }
 
@@ -217,6 +251,51 @@ mod tests {
         drop(held);
         assert!(gone.is_cancelled());
         assert_eq!(shared.reserved(), 0);
+    }
+
+    fn release(all: &[MemoryReservation]) {
+        for one in all {
+            one.free();
+        }
+    }
+
+    #[test]
+    fn steps_borrow_what_idle_ones_do_not_use() {
+        let pool: Arc<dyn MemoryPool> = Arc::new(SharedPool::new(800, 10));
+        let all: Vec<_> = (0..8)
+            .map(|_| MemoryConsumer::new("test").with_can_spill(true))
+            .map(|c| c.register(&pool))
+            .collect();
+        // Three quarters are to share: 75 each. Seven idle ones leave 275.
+        assert!(all[0].try_grow(276).is_err());
+        all[0].try_grow(275).unwrap();
+        // What is held stays, but no one can borrow when nothing is over.
+        assert!(all[0].try_grow(1).is_err());
+        // Every other one still gets its own share, and no more than that.
+        for one in &all[1..] {
+            assert!(one.try_grow(76).is_err());
+            one.try_grow(75).unwrap();
+        }
+        assert_eq!(pool.reserved(), 800);
+
+        // Half of them busy: 125 each, where 75 was all.
+        release(&all);
+        all[..4].iter().for_each(|one| one.try_grow(75).unwrap());
+        for one in &all[..4] {
+            one.try_grow(50).unwrap();
+        }
+        assert!(all[0].try_grow(1).is_err());
+        assert_eq!(pool.reserved(), 500);
+        // Memory taken by others is not lent.
+        release(&all);
+        let fixed = MemoryConsumer::new("test").register(&pool);
+        fixed.try_grow(400).unwrap();
+        assert!(all[0].try_grow(51).is_err());
+        all[0].try_grow(50).unwrap();
+        release(&all);
+        drop(fixed);
+        assert_eq!(pool.reserved(), 0);
+        all[0].try_grow(275).unwrap();
     }
 
     #[test]
