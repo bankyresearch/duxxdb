@@ -163,6 +163,32 @@ async fn spilling_needs_permission_and_stays_in_its_folder() {
     assert!(used_disk, "expected temporary files in the given folder");
 }
 
+/// A grouping below a sort must not take the memory that the sort needs to merge
+/// its files.
+#[tokio::test]
+async fn a_sort_after_a_grouping_finds_memory_to_merge() {
+    let dir = tempfile::tempdir().unwrap();
+    let engine = Engine::new(Limits {
+        memory_bytes: 64 << 20,
+        threads: 4,
+        spill: Some(Spill {
+            directory: dir.path().to_path_buf(),
+            max_bytes: 1 << 30,
+        }),
+        time: Some(Duration::from_secs(120)),
+        ..limits()
+    })
+    .unwrap();
+    let s = engine.session(Arc::new(duxx_analytics::AllowAll));
+    let sql = "SELECT max(r) FROM (SELECT row_number() OVER (ORDER BY n, k) AS r FROM
+               (SELECT k, count(*) AS n FROM (SELECT md5(value::text) AS k
+               FROM generate_series(1, 250000)) GROUP BY k))";
+    for _ in 0..8 {
+        assert_eq!(cells(&s, sql).await, [["250000"]]);
+        until_idle(&engine).await;
+    }
+}
+
 /// The first half of a grouping stops collecting when that saves nothing, and
 /// then holds no memory. The second half gets it before it turns to the disk.
 #[tokio::test]

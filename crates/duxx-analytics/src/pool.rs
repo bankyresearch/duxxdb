@@ -9,7 +9,9 @@
 //! `FairSpillPool` also counts steps that hold nothing, such as the first half
 //! of a grouping once it has passed its rows on. The others then go to the disk
 //! while much of the memory is free. Here they may borrow it, as long as every
-//! step that holds nothing would still find its equal share.
+//! step that holds nothing would still find its equal share. What they borrow
+//! comes out of the quarter above, and sorts, joins and windows need that. So
+//! nobody borrows while a query with one of those runs.
 //!
 //! A sort that used the disk then merges its files. That step does not count
 //! as one that can use the disk, but asks for more until it is refused, and
@@ -43,7 +45,12 @@ struct State {
     fixed: usize,
     /// Merges of sorted files. What they hold is part of `fixed`.
     merges: usize,
+    /// Tries of queries in which nobody may borrow.
+    strict: usize,
 }
+
+/// Registered by each try of a query in which nobody may borrow.
+const STRICT: &str = "EqualShares";
 
 /// The name that DataFusion's sort gives to its merge.
 fn merges(consumer: &MemoryConsumer) -> bool {
@@ -110,12 +117,14 @@ impl MemoryPool for SharedPool {
         let mut state = self.state();
         state.movers += usize::from(consumer.can_spill());
         state.merges += usize::from(merges(consumer));
+        state.strict += usize::from(consumer.name() == STRICT);
     }
 
     fn unregister(&self, consumer: &MemoryConsumer) {
         let mut state = self.state();
         state.movers -= usize::from(consumer.can_spill());
         state.merges -= usize::from(merges(consumer));
+        state.strict -= usize::from(consumer.name() == STRICT);
     }
 
     fn grow(&self, reservation: &MemoryReservation, additional: usize) {
@@ -140,7 +149,10 @@ impl MemoryPool for SharedPool {
             let room = self
                 .size
                 .saturating_sub(state.fixed + state.movable + idle * share);
-            let more = (all / busy).saturating_sub(reservation.size()).min(room);
+            let more = match state.strict {
+                0 => (all / busy).saturating_sub(reservation.size()).min(room),
+                _ => 0,
+            };
             share.saturating_sub(reservation.size()).max(more)
         } else {
             let all = self.size.saturating_sub(state.movable).max(self.kept());
@@ -182,15 +194,25 @@ impl MemoryPool for SharedPool {
 #[derive(Debug)]
 pub(crate) struct TryPool {
     pool: Arc<dyn MemoryPool>,
+    _strict: Option<MemoryReservation>,
     _gone: DropGuard,
 }
 
 impl TryPool {
     /// The pool, and a token that is cancelled once nothing uses it any more.
-    pub(crate) fn new(pool: Arc<dyn MemoryPool>) -> (Arc<Self>, CancellationToken) {
+    /// With `borrows`, its steps may use what idle ones do not.
+    pub(crate) fn new(pool: Arc<dyn MemoryPool>, borrows: bool) -> (Arc<Self>, CancellationToken) {
         let gone = CancellationToken::new();
         let _gone = gone.clone().drop_guard();
-        (Arc::new(Self { pool, _gone }), gone)
+        let _strict = (!borrows).then(|| MemoryConsumer::new(STRICT).register(&pool));
+        (
+            Arc::new(Self {
+                pool,
+                _strict,
+                _gone,
+            }),
+            gone,
+        )
     }
 }
 
@@ -241,7 +263,7 @@ mod tests {
     #[test]
     fn a_try_is_over_when_its_last_memory_is_free() {
         let shared: Arc<dyn MemoryPool> = Arc::new(SharedPool::new(100, 10));
-        let (pool, gone) = TryPool::new(shared.clone());
+        let (pool, gone) = TryPool::new(shared.clone(), true);
         let pool: Arc<dyn MemoryPool> = pool;
         let held = MemoryConsumer::new("test").register(&pool);
         held.try_grow(60).unwrap();
@@ -296,6 +318,13 @@ mod tests {
         drop(fixed);
         assert_eq!(pool.reserved(), 0);
         all[0].try_grow(275).unwrap();
+        // Nobody borrows while a query runs that needs what is kept.
+        release(&all);
+        let (strict, _) = TryPool::new(pool.clone(), false);
+        assert!(all[0].try_grow(76).is_err());
+        all[0].try_grow(75).unwrap();
+        drop(strict);
+        all[0].try_grow(200).unwrap();
     }
 
     #[test]
