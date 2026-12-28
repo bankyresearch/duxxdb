@@ -371,6 +371,39 @@ def test_python_rows_with_many_threads(engine):
     until_idle(engine)
 
 
+def test_another_default_schema(data):
+    engine = da.Engine(schema="main")
+    engine.register_parquet("orders", data / "orders")
+    engine.register_parquet("other.orders", data / "secret.parquet")
+    assert engine.tables == ["main.orders", "other.orders"]
+    session = engine.session(["orders"])
+    assert session.tables == ["main.orders"]
+    got = session.query("SELECT (SELECT count(*) FROM orders) a, (SELECT count(*) FROM main.orders) b")
+    assert pa.table(got).to_pylist() == [{"a": 30, "b": 30}]
+    with pytest.raises(da.SetupError):
+        da.Engine(schema="a.b")
+
+
+def test_a_plan_as_text(engine):
+    plan = pa.table(engine.session(["orders"]).explain("SELECT id FROM orders WHERE id > 1 + 1"))
+    assert plan.schema.names == ["plan"]
+    assert "TableScan" in plan["plan"][-1].as_py()
+    with pytest.raises(da.RefusedError):
+        engine.session(["orders"]).explain("EXPLAIN SELECT 1")
+    with pytest.raises(da.SqlError):
+        engine.session(["orders"]).explain("SELECT * FROM secret")
+
+
+def test_a_join_larger_than_the_memory(tmp_path):
+    side = "(SELECT value v, 'some text that is long enough to need room ' || value s FROM generate_series(1, 300000))"
+    sql = f"SELECT count(*) n, count(DISTINCT length(a.s || b.s)) l FROM {side} a JOIN {side} b ON a.v = b.v"
+    small = {"memory_bytes": 24 * 1024**2, "threads": 2}
+    with pytest.raises(da.MemoryLimitError):
+        list(da.Engine(**small).session([]).query(sql))
+    roomy = da.Engine(**small, spill_dir=tmp_path, spill_bytes=1024**3)
+    assert pa.table(roomy.session([]).query(sql)).to_pylist() == [{"n": 300000, "l": 6}]
+
+
 # ------------------------------------------------------------ time series
 
 GUIDE = Path(__file__).parents[3] / "docs" / "TIME_FUNCTIONS.md"

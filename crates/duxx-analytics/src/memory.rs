@@ -65,6 +65,10 @@ pub(crate) struct Budget {
 }
 
 impl Budget {
+    pub(crate) fn limit(&self) -> u64 {
+        self.limit
+    }
+
     pub(crate) fn new(pool: Arc<dyn MemoryPool>, limit: usize, batch_rows: usize) -> Self {
         let limit = limit as u64;
         Self {
@@ -920,6 +924,18 @@ impl ScalarUDFImpl for Join {
     }
     fn return_type(&self, types: &[DataType]) -> Result<DataType> {
         BinaryTypeCoercer::new(&types[0], &Operator::StringConcat, &types[1]).get_result_type()
+    }
+    /// Must say the same as the operator does about whether the result can be
+    /// null: plans with an aggregate above it are refused otherwise.
+    fn return_field_from_args(&self, args: ReturnFieldArgs) -> Result<FieldRef> {
+        let types: Vec<_> = args
+            .arg_fields
+            .iter()
+            .map(|f| f.data_type().clone())
+            .collect();
+        let nullable = args.arg_fields.iter().any(|f| f.is_nullable());
+        let out = self.return_type(&types)?;
+        Ok(Arc::new(Field::new(self.name(), out, nullable)))
     }
     fn invoke_with_args(&self, args: ScalarFunctionArgs) -> Result<ColumnarValue> {
         let once = args

@@ -1,7 +1,6 @@
 //! What one session can see. Built for each query from the registered names
 //! and the session's policy; every lookup asks the policy first.
 
-use crate::name::DEFAULT_SCHEMA;
 use crate::policy::permits;
 use crate::search::SearchSource;
 use crate::{AccessPolicy, Name, Resource};
@@ -42,6 +41,8 @@ pub(crate) struct View {
 
 #[derive(Clone, Default)]
 pub(crate) struct Registry {
+    /// Where names without a schema are.
+    pub schema: Arc<str>,
     pub tables: BTreeMap<Name, RegisteredTable>,
     pub searches: BTreeMap<Name, SearchSource>,
 }
@@ -56,6 +57,12 @@ pub(crate) struct Visible {
     /// Whether `information_schema` exists. Not for the text of a view: what
     /// it shows depends on who asks, and a view is planned by the host.
     pub listing: bool,
+}
+
+impl Registry {
+    pub(crate) fn name(&self, text: &str) -> crate::Result<Name> {
+        Name::parse_in(&self.schema, text)
+    }
 }
 
 impl Visible {
@@ -89,7 +96,7 @@ impl Visible {
     pub(crate) fn view_steps(&self, name: &ObjectName) -> Option<usize> {
         let parts: Vec<_> = name.0.iter().map(|p| p.as_ident()).collect();
         let name = match parts.as_slice() {
-            [Some(n)] => Name::parse(&n.value),
+            [Some(n)] => self.registry.name(&n.value),
             [.., Some(s), Some(n)] => Name::parse(&format!("{}.{}", s.value, n.value)),
             _ => return None,
         };
@@ -171,7 +178,7 @@ struct Catalog(Visible);
 impl CatalogProvider for Catalog {
     fn schema_names(&self) -> Vec<String> {
         let mut names: BTreeSet<&str> = self.0.table_names().map(Name::schema).collect();
-        names.insert(DEFAULT_SCHEMA);
+        names.insert(&self.0.registry.schema);
         names.into_iter().map(String::from).collect()
     }
 

@@ -10,8 +10,8 @@ use duxx_analytics::arrow::array::{
 use duxx_analytics::arrow::datatypes::{Float64Type, Int64Type, SchemaRef};
 use duxx_analytics::arrow::record_batch::RecordBatch;
 use duxx_analytics::{
-    AllowAll, AllowList, Condition, Engine, Error, Limits, RowBatches, RowSource, RowsError,
-    Session,
+    AllowAll, AllowList, CancelHandle, Condition, Engine, Error, Limits, RowBatches, RowSource,
+    RowsError, Session, Spill,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -750,4 +750,43 @@ async fn memory_and_time_limits_hold() {
     let sql = format!("SELECT max(time_bucket('45 minutes', t, 'Asia/Kolkata')) FROM {from}");
     assert!(matches!(error(&s, &sql).await, Error::Timeout));
     until_idle(&engine).await;
+}
+
+#[tokio::test]
+async fn plans_and_large_joins_know_these_functions() {
+    let dir = tempfile::tempdir().unwrap();
+    let limits = Limits {
+        memory_bytes: 64 << 20,
+        threads: 2,
+        spill: Some(Spill {
+            directory: dir.path().into(),
+            max_bytes: 1 << 30,
+        }),
+        ..Limits::default()
+    };
+    let engine = Engine::new(limits).unwrap();
+    let s = engine.session(Arc::new(AllowAll));
+    let side = "(SELECT value v, to_timestamp_micros(value * 1000000) t,
+        'some text that is long enough to need room ' || value x FROM generate_series(1, 900000))";
+    let filled = "SELECT count(*), count(n), sum(n), max(l) FROM (
+        SELECT time_bucket_gapfill('1 minute', a.t, TIMESTAMP '1970-01-01', TIMESTAMP '1970-01-15') b,
+               count(*) n, locf(max(length(a.x || b.x))) l";
+    let sql = format!("{filled} FROM {side} a JOIN {side} b ON a.v = b.v GROUP BY 1)");
+    // Without the disk the join does not fit, so this is the second try.
+    assert_eq!(cells(&s, &sql).await, [["20160", "15001", "900000", "98"]]);
+    let small = Engine::new(Limits {
+        spill: None,
+        ..engine.limits().clone()
+    });
+    let small = small.unwrap().session(Arc::new(AllowAll));
+    assert!(matches!(error(&small, &sql).await, Error::MemoryLimit));
+
+    let cancel = CancelHandle::new();
+    let plan = s.explain(&sql, &cancel).await.unwrap().collect().await;
+    assert!(plan.unwrap()[0].num_rows() > 5);
+    let wrong = "SELECT returns(v) OVER () FROM generate_series(1, 2) AS g(v)";
+    assert!(matches!(
+        s.explain(wrong, &cancel).await,
+        Err(Error::Sql(_))
+    ));
 }

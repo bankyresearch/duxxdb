@@ -76,6 +76,15 @@ example with an index; the engine checks them again, so ignoring them is
 always right. Errors in the function go to the `duxxdb_analytics` logger; the
 query raises `StorageError` without their text.
 
+## Default schema and plans
+
+`Engine(schema="main")` puts names without a schema in `main` instead of
+`public`. `session.explain(sql)` gives rows with one text column, `plan`: how the
+engine understands the query, without running it.
+
+With `spill_dir` and `spill_bytes`, sorts, groupings and joins that do not fit in
+memory use the disk.
+
 ## Time series
 
 ```python

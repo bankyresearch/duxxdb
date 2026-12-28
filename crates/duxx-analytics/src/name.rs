@@ -7,7 +7,7 @@ pub(crate) const DEFAULT_SCHEMA: &str = "public";
 ///
 /// Names ignore case and are kept in lower case, so two names that differ
 /// only in case can never be registered side by side and then share, or
-/// dodge, an access rule. Without a schema the name is in `public`.
+/// dodge, an access rule.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Name {
     schema: String,
@@ -16,9 +16,15 @@ pub struct Name {
 
 impl Name {
     /// Parse `name` or `schema.name`. Each part is made of letters, digits
-    /// and `_`.
+    /// and `_`. Without a schema the name is in `public`, whatever schema an
+    /// engine was given with [`Engine::with_schema`](crate::Engine::with_schema).
     pub fn parse(text: &str) -> Result<Self> {
-        let (schema, name) = text.split_once('.').unwrap_or((DEFAULT_SCHEMA, text));
+        Self::parse_in(DEFAULT_SCHEMA, text)
+    }
+
+    /// Like [`Name::parse`], with `schema` for a name without one.
+    pub(crate) fn parse_in(schema: &str, text: &str) -> Result<Self> {
+        let (schema, name) = text.split_once('.').unwrap_or((schema, text));
         let part = |p: &str| {
             let ok = !p.is_empty() && p.chars().all(|c| c.is_alphanumeric() || c == '_');
             ok.then(|| p.to_lowercase())

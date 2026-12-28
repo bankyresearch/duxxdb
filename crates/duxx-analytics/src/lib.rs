@@ -48,6 +48,7 @@ mod memory;
 mod name;
 mod parquet;
 mod policy;
+mod pool;
 mod query;
 mod rows;
 mod search;

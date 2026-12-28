@@ -2,13 +2,17 @@ use crate::catalog::{Catalogs, RegisteredTable, Registry, View, Visible, CATALOG
 use crate::memory::{self, Budget};
 use crate::name::DEFAULT_SCHEMA;
 use crate::parquet::{Parquet, Predicates};
+use crate::pool::SharedPool;
 use crate::query::{CancelHandle, Message, Query, Running, Stop};
 use crate::rows::{RowSource, Rows};
 use crate::search::{SearchFunction, SearchSource, SEARCH};
 use crate::store::{ReadOnlyStore, TableStores, SCHEME};
 use crate::{statement, time, AccessPolicy, AllowAll, Error, Name, Result};
+use arrow::array::{ArrayRef, StringArray};
 use arrow::datatypes::SchemaRef;
+use arrow::record_batch::RecordBatch;
 use datafusion::catalog::TableProvider;
+use datafusion::common::tree_node::TreeNode;
 use datafusion::datasource::empty::EmptyTable;
 use datafusion::datasource::file_format::parquet::transform_schema_to_view;
 use datafusion::datasource::listing::{
@@ -18,12 +22,16 @@ use datafusion::datasource::ViewTable;
 use datafusion::error::DataFusionError;
 use datafusion::execution::cache::cache_manager::FileStatisticsCache;
 use datafusion::execution::disk_manager::{DiskManagerBuilder, DiskManagerMode};
-use datafusion::execution::memory_pool::{FairSpillPool, GreedyMemoryPool, MemoryPool};
+use datafusion::execution::memory_pool::{GreedyMemoryPool, MemoryPool};
 use datafusion::execution::object_store::ObjectStoreRegistry;
 use datafusion::execution::runtime_env::{RuntimeEnv, RuntimeEnvBuilder};
 use datafusion::execution::{FunctionRegistry, SessionState, SessionStateBuilder};
+use datafusion::logical_expr::LogicalPlan;
+use datafusion::physical_plan::joins::HashJoinExec;
+use datafusion::physical_plan::stream::RecordBatchStreamAdapter;
 use datafusion::physical_plan::{execute_stream, SendableRecordBatchStream};
 use datafusion::prelude::SessionConfig;
+use datafusion::sql::parser::Statement;
 use futures::StreamExt;
 use object_store::local::LocalFileSystem;
 use object_store::path::Path as StorePath;
@@ -153,6 +161,14 @@ impl Drop for Threads {
 
 impl Engine {
     pub fn new(limits: Limits) -> Result<Self> {
+        Self::with_schema(limits, DEFAULT_SCHEMA)
+    }
+
+    /// Like [`Engine::new`], with `schema` in place of `public`: names without
+    /// a schema are in it, both in SQL and in the functions of this engine.
+    /// Access policies are asked about, and must use, the full name.
+    pub fn with_schema(limits: Limits, schema: &str) -> Result<Self> {
+        let schema = Name::parse(&format!("{schema}.x"))?.schema().to_string();
         if [
             limits.threads,
             limits.queries,
@@ -163,11 +179,14 @@ impl Engine {
         {
             return Err(Error::Setup("limits must be greater than zero".into()));
         }
+        // Each sort sets this much aside, and a join by sorting has two in
+        // every partition. With little memory they would take all of it.
+        let aside = (10 << 20).min(limits.memory_bytes / (8 * limits.threads.max(2)));
         let stores = Arc::new(TableStores::default());
         let disk = DiskManagerBuilder::default();
         let (pool, disk): (Arc<dyn MemoryPool>, _) = match &limits.spill {
             Some(spill) => (
-                Arc::new(FairSpillPool::new(limits.memory_bytes)),
+                Arc::new(SharedPool::new(limits.memory_bytes, aside)),
                 disk.with_mode(DiskManagerMode::Directories(vec![spill.directory.clone()]))
                     .with_max_temp_directory_size(spill.max_bytes),
             ),
@@ -187,7 +206,7 @@ impl Engine {
 
         let mut config = SessionConfig::new()
             .with_target_partitions(limits.threads)
-            .with_default_catalog_and_schema(CATALOG, DEFAULT_SCHEMA)
+            .with_default_catalog_and_schema(CATALOG, schema.as_str())
             .with_create_default_catalog_and_schema(false)
             // Ours, in `catalog.rs`, shows less than the built-in one.
             .with_information_schema(false);
@@ -196,6 +215,7 @@ impl Engine {
             .options_mut()
             .execution
             .listing_table_ignore_subdirectory = false;
+        config.options_mut().execution.sort_spill_reservation_bytes = aside;
         let budget = Budget::new(pool, limits.memory_bytes, config.batch_size());
         let mut base = SessionStateBuilder::new_with_default_features()
             .with_config(config)
@@ -214,7 +234,10 @@ impl Engine {
             inner: Arc::new(Inner {
                 workers: Threads::start("duxx-analytics", limits.threads, limits.threads)?,
                 watcher: Threads::start("duxx-analytics-watch", 1, 1)?,
-                registry: RwLock::default(),
+                registry: RwLock::new(Arc::new(Registry {
+                    schema: schema.into(),
+                    ..Registry::default()
+                })),
                 next_store: AtomicU64::new(1),
                 active: Arc::default(),
                 places: Arc::new(Semaphore::new(limits.queries.min(Semaphore::MAX_PERMITS))),
@@ -225,6 +248,12 @@ impl Engine {
                 budget,
             }),
         })
+    }
+
+    /// The full name that `text` stands for in this engine, for an access
+    /// policy.
+    pub fn name(&self, text: &str) -> Result<Name> {
+        self.registry().name(text)
     }
 
     pub fn limits(&self) -> &Limits {
@@ -277,7 +306,7 @@ impl Engine {
         F: FnOnce(String) -> T,
         T: Future<Output = Result<Arc<dyn TableProvider>>>,
     {
-        let name = Name::parse(name)?;
+        let name = self.name(name)?;
         if self.registry().tables.contains_key(&name) {
             return Err(taken(&name));
         }
@@ -402,7 +431,7 @@ impl Engine {
         schema: SchemaRef,
         source: Arc<dyn RowSource>,
     ) -> Result<()> {
-        let name = Name::parse(name)?;
+        let name = self.name(name)?;
         if schema.fields().is_empty() {
             return Err(Error::Setup("a table needs at least one column".into()));
         }
@@ -430,7 +459,7 @@ impl Engine {
     /// A view opens nothing: to a session that may not read everything the
     /// view reads, the view does not exist either.
     pub async fn register_view(&self, name: &str, sql: &str) -> Result<()> {
-        let name = Name::parse(name)?;
+        let name = self.name(name)?;
         let mut visible = Visible::new(self.registry(), Arc::new(AllowAll));
         if visible.registry.tables.contains_key(&name) {
             return Err(taken(&name));
@@ -440,7 +469,7 @@ impl Engine {
         let (sql, seen) = (sql.to_string(), visible.clone());
         // On an engine thread, whose stack is large enough.
         let plan = self.inner.workers.get().spawn(async move {
-            let (statement, terms) = statement::parse_view(&sql)?;
+            let (statement, terms) = statement::parse_query(&sql)?;
             statement::check_size(&statement, &|n| seen.view_steps(n))?;
             let plan = state.statement_to_plan(statement).await?;
             let terms = terms + seen.view_terms();
@@ -482,7 +511,7 @@ impl Engine {
 
     /// Make a memory store searchable from SQL as `search('name', ...)`.
     pub fn register_search(&self, name: &str, source: SearchSource) -> Result<()> {
-        let name = Name::parse(name)?;
+        let name = self.name(name)?;
         self.change(|registry| {
             if registry.searches.contains_key(&name) {
                 return Err(taken(&name));
@@ -496,7 +525,7 @@ impl Engine {
     /// left alone. Queries already running over it may fail. Refused while a
     /// view reads it.
     pub fn deregister_table(&self, name: &str) -> Result<bool> {
-        let name = Name::parse(name)?;
+        let name = self.name(name)?;
         let removed = self.change(|registry| {
             let reads =
                 |t: &RegisteredTable| t.view.as_ref().is_some_and(|v| v.reads.contains(&name));
@@ -513,7 +542,7 @@ impl Engine {
 
     /// Forget a search source. Returns whether it was registered.
     pub fn deregister_search(&self, name: &str) -> Result<bool> {
-        let name = Name::parse(name)?;
+        let name = self.name(name)?;
         self.change(|registry| Ok(registry.searches.remove(&name).is_some()))
     }
 
@@ -646,6 +675,19 @@ impl Session {
     /// Like [`Session::query`], and stop when `cancel` says so, even while
     /// the statement is still being planned.
     pub async fn query_with(&self, sql: &str, cancel: &CancelHandle) -> Result<Query> {
+        self.begin(sql, cancel, false).await
+    }
+
+    /// How the engine understands the query `sql`, without running it: one
+    /// text column `plan`, one row per line. It names tables and columns, and
+    /// no files. What a view stands for is written out.
+    ///
+    /// SQL's own `EXPLAIN` also shows how the work would be split up.
+    pub async fn explain(&self, sql: &str, cancel: &CancelHandle) -> Result<Query> {
+        self.begin(sql, cancel, true).await
+    }
+
+    async fn begin(&self, sql: &str, cancel: &CancelHandle, explain: bool) -> Result<Query> {
         let inner = &self.engine.inner;
         let deadline = inner
             .limits
@@ -664,6 +706,8 @@ impl Session {
             visible,
             inner.budget.clone(),
             sql.to_string(),
+            explain,
+            inner.limits.spill.is_some(),
             [stop.token(), done.clone()],
             inner.places.clone(),
             inner.active.clone(),
@@ -734,10 +778,12 @@ impl Drop for Active {
 
 #[allow(clippy::too_many_arguments)] // all of it moves into the task
 async fn run(
-    state: SessionState,
+    mut state: SessionState,
     visible: Visible,
     budget: Budget,
     sql: String,
+    explain: bool,
+    spills: bool,
     stopped: [CancellationToken; 2],
     places: Arc<Semaphore>,
     count: Arc<AtomicUsize>,
@@ -750,8 +796,15 @@ async fn run(
         return; // never closed
     };
     let _active = Active::new(count, place);
-    let mut rows = match start(&state, &visible, &budget, &sql, stopped).await {
-        Ok(rows) => rows,
+    let started = if explain {
+        plan_text(&state, &visible, &budget, &sql)
+            .await
+            .map(|rows| (rows, false))
+    } else {
+        start(&state, &visible, &budget, &sql, stopped.clone()).await
+    };
+    let (mut rows, hashes) = match started {
+        Ok(started) => started,
         Err(e) => {
             let _ = planned.send(Err(e));
             return;
@@ -760,13 +813,35 @@ async fn run(
     if planned.send(Ok(rows.schema())).is_err() {
         return;
     }
+    // The fast way to join keeps one side in memory. When that does not fit,
+    // and no row was handed out yet, joining by sorting can use the disk.
+    let mut again = hashes && spills;
     while let Some(batch) = rows.next().await {
+        let batch = match batch.map_err(Error::from) {
+            Err(Error::MemoryLimit) if again => {
+                again = false;
+                drop(rows); // and with it the memory
+                sort_to_join(&mut state, budget.limit());
+                match start(&state, &visible, &budget, &sql, stopped.clone()).await {
+                    Ok((sorted, _)) => {
+                        rows = sorted;
+                        continue;
+                    }
+                    Err(e) => {
+                        let _ = messages.send(Message::Failed(e)).await;
+                        return;
+                    }
+                }
+            }
+            other => other,
+        };
         let (message, failed) = match batch {
             Ok(batch) => {
+                again &= batch.num_rows() == 0;
                 memory::hand_over(&batch);
                 (Message::Batch(batch), false)
             }
-            Err(e) => (Message::Failed(e.into()), true),
+            Err(e) => (Message::Failed(e), true),
         };
         if messages.send(message).await.is_err() || failed {
             return;
@@ -775,29 +850,68 @@ async fn run(
     let _ = messages.send(Message::End).await;
 }
 
+fn sort_to_join(state: &mut SessionState, memory: u64) {
+    const EACH: u64 = 32 << 20;
+    let options = state.config_mut().options_mut();
+    options.optimizer.prefer_hash_join = false;
+    // Every partition sorts both sides, so a small memory allows only a few.
+    // With one partition, DataFusion always joins by hashing.
+    let most = usize::try_from(memory / EACH).unwrap_or(usize::MAX).max(2);
+    let partitions = &mut options.execution.target_partitions;
+    *partitions = (*partitions).clamp(2, most);
+}
+
 /// Statements are only ever planned and run as plans. DataFusion's own entry
 /// points, which also carry out `CREATE`, `SET` and the like, are not used.
+async fn optimised(
+    state: &SessionState,
+    visible: &Visible,
+    budget: &Budget,
+    (statement, terms): (Statement, usize),
+) -> Result<LogicalPlan> {
+    statement::check_size(&statement, &|n| visible.view_steps(n))?;
+    let plan = state.statement_to_plan(statement).await?;
+    statement::check_terms(terms + visible.view_terms())?;
+    statement::check_plan(&plan)?;
+    // Optimising computes constants, so the first guard comes before it.
+    let plan = memory::guard_plan(time::rewrite(plan)?, budget)?;
+    Ok(state.optimize(&plan)?)
+}
+
+/// The rows of [`Session::explain`].
+async fn plan_text(
+    state: &SessionState,
+    visible: &Visible,
+    budget: &Budget,
+    sql: &str,
+) -> Result<SendableRecordBatchStream> {
+    let plan = optimised(state, visible, budget, statement::parse_query(sql)?).await?;
+    let text = plan.display_indent().to_string();
+    let lines: ArrayRef = Arc::new(StringArray::from_iter_values(text.lines()));
+    let batch = RecordBatch::try_from_iter([("plan", lines)]).map_err(DataFusionError::from)?;
+    let schema = batch.schema();
+    let rows = futures::stream::iter([Ok(batch)]);
+    Ok(Box::pin(RecordBatchStreamAdapter::new(schema, rows)))
+}
+
+/// Also says whether the plan joins by hashing.
 async fn start(
     state: &SessionState,
     visible: &Visible,
     budget: &Budget,
     sql: &str,
     stopped: [CancellationToken; 2],
-) -> Result<SendableRecordBatchStream> {
-    let (statement, terms) = statement::parse(sql)?;
-    statement::check_size(&statement, &|n| visible.view_steps(n))?;
-    let plan = state.statement_to_plan(statement).await?;
-    statement::check_terms(terms + visible.view_terms())?;
-    statement::check_plan(&plan)?;
-    let plan = memory::guard_plan(time::rewrite(plan)?, budget)?;
-    let plan = memory::guard_optimized(state.optimize(&plan)?, budget)?;
+) -> Result<(SendableRecordBatchStream, bool)> {
+    let plan = optimised(state, visible, budget, statement::parse(sql)?).await?;
+    let plan = memory::guard_optimized(plan, budget)?;
     let plan = memory::stoppable_joins(plan, stopped)?;
     let plan = state
         .query_planner()
         .create_physical_plan(&plan, state)
         .await?;
     let plan = memory::check_widths(plan, budget)?;
-    Ok(execute_stream(plan, state.task_ctx())?)
+    let hashes = plan.exists(|p| Ok(p.is::<HashJoinExec>()))?;
+    Ok((execute_stream(plan, state.task_ctx())?, hashes))
 }
 
 async fn watch(

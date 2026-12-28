@@ -16,6 +16,7 @@ class Engine:
     def __new__(
         cls,
         *,
+        schema: str = "public",
         memory_bytes: int | None = None,
         threads: int | None = None,
         queries: int | None = None,
@@ -45,6 +46,7 @@ class Session:
     @property
     def tables(self) -> list[str]: ...
     def query(self, sql: str, *, cancel: CancelHandle | None = None) -> Rows: ...
+    def explain(self, sql: str, *, cancel: CancelHandle | None = None) -> Rows: ...
 
 class CancelHandle:
     def __new__(cls) -> Self: ...
