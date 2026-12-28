@@ -209,10 +209,14 @@ What these do not cover:
 ### How memory is shared
 
 With a disk, sorts and groupings get equal shares of at most three quarters of
-the memory, and move the rest to the disk. A step that needs more may borrow what
-idle steps are not using, if each of those would still find its share. One quarter is always left for steps
+the memory, and move the rest to the disk. One quarter is always left for steps
 that cannot do that, such as functions (`src/pool.rs`). Merging sorted files gets
 half at most. Without a disk, whoever asks first gets it.
+
+A grouping that needs more than its share may borrow what idle steps are not
+using, if each of those would still find its share. This comes out of the quarter
+that is left for others, so nobody borrows while a query runs with a large sort,
+a join or a window.
 
 ### How memory is counted
 

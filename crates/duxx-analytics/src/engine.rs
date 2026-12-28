@@ -28,8 +28,9 @@ use datafusion::execution::runtime_env::{RuntimeEnv, RuntimeEnvBuilder};
 use datafusion::execution::{FunctionRegistry, SessionState, SessionStateBuilder, TaskContext};
 use datafusion::logical_expr::LogicalPlan;
 use datafusion::physical_plan::joins::HashJoinExec;
+use datafusion::physical_plan::sorts::sort::SortExec;
 use datafusion::physical_plan::stream::RecordBatchStreamAdapter;
-use datafusion::physical_plan::{execute_stream, SendableRecordBatchStream};
+use datafusion::physical_plan::{execute_stream, ExecutionPlan, SendableRecordBatchStream};
 use datafusion::prelude::SessionConfig;
 use datafusion::sql::parser::Statement;
 use futures::StreamExt;
@@ -897,6 +898,19 @@ async fn plan_text(
     Ok(Box::pin(RecordBatchStreamAdapter::new(schema, rows)))
 }
 
+/// Whether a step may need much memory that it cannot move to the disk: the
+/// merge of a sort, one side of a join, or the rows of a window. A sort that
+/// keeps only a few rows does not.
+fn needs_reserve(plan: &Arc<dyn ExecutionPlan>) -> Result<bool> {
+    const FEW: usize = 10_000;
+    Ok(plan.exists(|p| {
+        Ok(match p.downcast_ref::<SortExec>() {
+            Some(sort) => sort.fetch().is_none_or(|rows| rows > FEW),
+            None => p.name().contains("Join") || p.name().contains("Window"),
+        })
+    })?)
+}
+
 /// The rows, whether a join keeps one side in memory, and a token that is
 /// cancelled once the query has let go of all its memory.
 async fn start(
@@ -916,7 +930,7 @@ async fn start(
     let plan = memory::check_widths(plan, budget)?;
     let hashes = plan.exists(|p| Ok(p.is::<HashJoinExec>()))?;
     let mut runtime = state.runtime_env().as_ref().clone();
-    let (pool, gone) = TryPool::new(runtime.memory_pool);
+    let (pool, gone) = TryPool::new(runtime.memory_pool, !needs_reserve(&plan)?);
     runtime.memory_pool = pool;
     let context = TaskContext::from(state).with_runtime(Arc::new(runtime));
     Ok((execute_stream(plan, Arc::new(context))?, hashes, gone))
