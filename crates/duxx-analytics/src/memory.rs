@@ -1068,9 +1068,10 @@ fn rewrite(plan: LogicalPlan, budget: &Budget, settled: bool) -> Result<LogicalP
     );
     let plan = plan.transform_down_with_subqueries(|node| {
         let names = NamePreserver::new(&node);
+        let once = values_come_once(&node);
         node.map_expressions(|e| {
             e.apply(|e| {
-                check(e, budget, settled)?;
+                check(e, budget, settled, once)?;
                 Ok(TreeNodeRecursion::Continue)
             })?;
             let name = names.save(&e);
@@ -1097,8 +1098,22 @@ fn rewrite(plan: LogicalPlan, budget: &Budget, settled: bool) -> Result<LogicalP
     Ok(plan.data)
 }
 
-fn check(e: &Expr, budget: &Budget, settled: bool) -> Result<()> {
+/// Whether a value written in this step is in one row only, as in `VALUES` and
+/// in a `SELECT` without a table. Steps above it that could copy the row are
+/// checked by [`check_widths`].
+fn values_come_once(node: &LogicalPlan) -> bool {
+    match node {
+        LogicalPlan::Values(_) => true,
+        LogicalPlan::Projection(p) => {
+            matches!(p.input.as_ref(), LogicalPlan::EmptyRelation(_))
+        }
+        _ => false,
+    }
+}
+
+fn check(e: &Expr, budget: &Budget, settled: bool, once: bool) -> Result<()> {
     let width = match e {
+        Expr::Literal(value, _) if once && settled && scalar_width(value)? <= SMALL => 0,
         Expr::Literal(value, _) if settled => scalar_width(value)?,
         Expr::Cast(c) => least_width(c.field.data_type()),
         Expr::TryCast(c) => least_width(c.field.data_type()),

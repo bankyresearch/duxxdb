@@ -32,6 +32,10 @@ pub enum Error {
     /// The engine's memory limit was reached.
     #[error("the query needs more memory than the engine allows")]
     MemoryLimit,
+    /// The query filled the room for temporary files,
+    /// [`Spill::max_bytes`](crate::Spill::max_bytes).
+    #[error("the query needs more temporary room on the disk than the engine allows")]
+    DiskLimit,
     /// The time limit passed.
     #[error("the query took longer than the time limit")]
     Timeout,
@@ -64,13 +68,23 @@ impl From<DataFusionError> for Error {
             DataFusionError::Execution(m) => Error::Execution(m.clone()),
             DataFusionError::ArrowError(a, _) => Error::Execution(a.to_string()),
             DataFusionError::External(b) if b.is::<SearchFailed>() => Error::Search,
+            // DataFusion has no kind of its own for this.
+            DataFusionError::IoError(e)
+                if e.to_string()
+                    .contains("used disk space during the spilling") =>
+            {
+                Error::DiskLimit
+            }
             DataFusionError::ObjectStore(_)
             | DataFusionError::IoError(_)
             | DataFusionError::ParquetError(_)
             | DataFusionError::External(_) => Error::Storage,
             _ => Error::Internal,
         };
-        if matches!(out, Error::Storage | Error::Internal | Error::MemoryLimit) {
+        if matches!(
+            out,
+            Error::Storage | Error::Internal | Error::MemoryLimit | Error::DiskLimit
+        ) {
             tracing::warn!(error = %e, "analytics query failed");
         }
         out

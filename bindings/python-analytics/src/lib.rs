@@ -38,6 +38,7 @@ create_exception!(_native, SqlError, AnalyticsError);
 create_exception!(_native, ExecutionError, AnalyticsError);
 create_exception!(_native, StorageError, AnalyticsError);
 create_exception!(_native, MemoryLimitError, AnalyticsError);
+create_exception!(_native, DiskLimitError, AnalyticsError);
 create_exception!(_native, TimeLimitError, AnalyticsError);
 create_exception!(_native, CancelledError, AnalyticsError);
 
@@ -50,6 +51,7 @@ fn raised(e: engine::Error) -> PyErr {
         engine::Error::Execution(_) => ExecutionError::new_err(text),
         engine::Error::Storage => StorageError::new_err(text),
         engine::Error::MemoryLimit => MemoryLimitError::new_err(text),
+        engine::Error::DiskLimit => DiskLimitError::new_err(text),
         engine::Error::Timeout => TimeLimitError::new_err(text),
         engine::Error::Cancelled => CancelledError::new_err(text),
         _ => AnalyticsError::new_err(text),
@@ -484,6 +486,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("ExecutionError", py.get_type::<ExecutionError>())?;
     m.add("StorageError", py.get_type::<StorageError>())?;
     m.add("MemoryLimitError", py.get_type::<MemoryLimitError>())?;
+    m.add("DiskLimitError", py.get_type::<DiskLimitError>())?;
     m.add("TimeLimitError", py.get_type::<TimeLimitError>())?;
     m.add("CancelledError", py.get_type::<CancelledError>())
 }

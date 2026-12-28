@@ -184,7 +184,7 @@ embedding layers. Those details go to the `tracing` log.
 | `k` in `search` | 1000 | |
 | SQL text | 256 KiB, 2,000 words and operators | Fixed. Values in lists do not count. Deeper statements could overflow the stack and end the process. |
 | Views | count with the statement | Their words and operators count towards the 2,000. A query may have 5,000 steps once every view and `WITH` is written out where it is used. |
-| Disk for temporary files | none | Large sorts and groupings fail unless the host names a folder and a size. |
+| Disk for temporary files | none | Large sorts and groupings fail unless the host names a folder and a size. A query that needs more than that size ends with an error of its own. |
 
 What these do not cover:
 

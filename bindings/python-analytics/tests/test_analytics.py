@@ -400,6 +400,9 @@ def test_a_join_larger_than_the_memory(tmp_path):
     small = {"memory_bytes": 24 * 1024**2, "threads": 2}
     with pytest.raises(da.MemoryLimitError):
         list(da.Engine(**small).session([]).query(sql))
+    little = da.Engine(**small, spill_dir=tmp_path, spill_bytes=1024**2)
+    with pytest.raises(da.DiskLimitError):
+        list(little.session([]).query(sql))
     roomy = da.Engine(**small, spill_dir=tmp_path, spill_bytes=1024**3)
     assert pa.table(roomy.session([]).query(sql)).to_pylist() == [{"n": 300000, "l": 6}]
 
