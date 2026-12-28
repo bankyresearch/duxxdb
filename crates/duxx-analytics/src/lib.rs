@@ -2,8 +2,8 @@
 //!
 //! An **experimental** read-only SQL engine for DuxxDB, built on
 //! [Apache DataFusion](https://datafusion.apache.org). It runs SQL over
-//! Parquet files and lets a query join them with DuxxDB's hybrid (vector plus
-//! keyword) memory search.
+//! Parquet files and rows that the host hands over, and lets a query join
+//! them with DuxxDB's hybrid (vector plus keyword) memory search.
 //!
 //! Only its Python package depends on this crate; the memory store and its
 //! servers are unaffected by it. The design and its limits are described in
@@ -49,6 +49,7 @@ mod name;
 mod parquet;
 mod policy;
 mod query;
+mod rows;
 mod search;
 mod statement;
 mod store;
@@ -61,4 +62,5 @@ pub use error::{Error, Result};
 pub use name::Name;
 pub use policy::{AccessPolicy, AllowAll, AllowList, DenyAll, PolicyError, Resource};
 pub use query::{CancelHandle, Query};
+pub use rows::{Comparison, Condition, RowBatches, RowSource, RowsError};
 pub use search::{EmbedError, SearchSource};

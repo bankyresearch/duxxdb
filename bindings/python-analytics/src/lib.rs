@@ -1,7 +1,8 @@
 //! Python package for `duxx-analytics`.
 //!
-//! Tables come in as Parquet files and rows go out as Arrow data through the
-//! [Arrow PyCapsule interface], so neither side needs a certain Arrow library.
+//! Tables come in as Parquet files or as rows from Python. All rows, in and
+//! out, are Arrow data passed through the [Arrow PyCapsule interface], so
+//! neither side needs a certain Arrow library.
 //!
 //! [Arrow PyCapsule interface]: https://arrow.apache.org/docs/format/CDataInterface/PyCapsuleInterface.html
 
@@ -9,14 +10,14 @@ use arrow::array::{Array, StructArray};
 use arrow::datatypes::{Schema, SchemaRef};
 use arrow::error::ArrowError;
 use arrow::ffi::{FFI_ArrowArray, FFI_ArrowSchema};
-use arrow::ffi_stream::FFI_ArrowArrayStream;
+use arrow::ffi_stream::{FFI_ArrowArrayStream, RecordBatchStreamReader};
 use arrow::record_batch::{RecordBatch, RecordBatchReader};
 use duxx_analytics as engine;
 use futures::StreamExt;
 use pyo3::create_exception;
-use pyo3::exceptions::{PyException, PyValueError};
+use pyo3::exceptions::{PyException, PyTypeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::{PyCapsule, PyTuple};
+use pyo3::types::{PyCapsule, PyDict, PyTuple};
 use std::ffi::CStr;
 use std::future::Future;
 use std::path::PathBuf;
@@ -147,12 +148,50 @@ impl Engine {
         wait(py, done)?.map_err(raised)
     }
 
-    /// Forget a table. Returns whether there was one. Files are left alone.
+    /// Make rows that Python hands over readable as the table `name`.
+    ///
+    /// `open(columns, conditions)` is called for each scan, on a thread of the
+    /// engine. It returns any object with `__arrow_c_stream__`, such as a
+    /// pyarrow.RecordBatchReader, that gives the columns with these names, in
+    /// this order and with the types in `schema`. `conditions` is a list of
+    /// (column, "=" or "<" or "<=" or ">" or ">=", whole number). Rows for
+    /// which one of them is not true may be left out; the engine checks them
+    /// again, so they can be ignored.
+    ///
+    /// Errors in it go to the "duxxdb_analytics" logger, and the query raises
+    /// StorageError.
+    fn register_rows(
+        &self,
+        name: &str,
+        schema: &Bound<'_, PyAny>,
+        open: Bound<'_, PyAny>,
+    ) -> PyResult<()> {
+        if !open.is_callable() {
+            return Err(PyTypeError::new_err("open must be a function"));
+        }
+        let schema = schema_from(schema)?;
+        let source = Source {
+            names: schema.fields().iter().map(|f| f.name().clone()).collect(),
+            open: open.unbind(),
+        };
+        let done = self.0.register_rows(name, schema, Arc::new(source));
+        done.map_err(raised)
+    }
+
+    /// Give the query `sql` the name `name`, so that other queries can read it
+    /// like a table. Only a session that can read everything the view reads
+    /// can read the view.
+    fn register_view(&self, py: Python<'_>, name: &str, sql: &str) -> PyResult<()> {
+        wait(py, self.0.register_view(name, sql))?.map_err(raised)
+    }
+
+    /// Forget a table or view. Returns whether there was one. Files are left
+    /// alone. Refused while a view reads it.
     fn deregister(&self, name: &str) -> PyResult<bool> {
         self.0.deregister_table(name).map_err(raised)
     }
 
-    /// The names of all registered tables, as "schema.name".
+    /// The names of all registered tables and views, as "schema.name".
     #[getter]
     fn tables(&self) -> Vec<String> {
         names(&self.0.session(Arc::new(engine::AllowAll)))
@@ -305,14 +344,17 @@ impl Batch {
     }
 }
 
-/// Lets an Arrow library pull rows. It does so without holding Python's lock.
+/// Lets an Arrow library pull rows.
 struct Reader(engine::Query);
 
 impl Iterator for Reader {
     type Item = Result<RecordBatch, ArrowError>;
 
     fn next(&mut self) -> Option<Self::Item> {
-        let batch = futures::executor::block_on(self.0.next())?;
+        // The library may hold Python's lock, and the rows may come from
+        // Python: waiting with the lock would then never end.
+        let next = || futures::executor::block_on(self.0.next());
+        let batch = Python::try_attach(|py| py.detach(next))??;
         Some(batch.map_err(|e| ArrowError::ExternalError(Box::new(e))))
     }
 }
@@ -321,6 +363,77 @@ impl RecordBatchReader for Reader {
     fn schema(&self) -> SchemaRef {
         self.0.schema()
     }
+}
+
+/// A table whose rows come from a Python function.
+struct Source {
+    names: Vec<String>,
+    open: Py<PyAny>,
+}
+
+impl engine::RowSource for Source {
+    fn scan(
+        &self,
+        columns: &[usize],
+        conditions: &[engine::Condition],
+    ) -> Result<engine::RowBatches, engine::RowsError> {
+        let columns: Vec<_> = columns.iter().map(|c| self.names[*c].as_str()).collect();
+        let conditions: Vec<_> = conditions
+            .iter()
+            .map(|c| {
+                let comparison = match c.comparison {
+                    engine::Comparison::Equal => "=",
+                    engine::Comparison::Less => "<",
+                    engine::Comparison::LessOrEqual => "<=",
+                    engine::Comparison::Greater => ">",
+                    engine::Comparison::GreaterOrEqual => ">=",
+                };
+                (self.names[c.column].as_str(), comparison, c.value)
+            })
+            .collect();
+        let reader = Python::try_attach(|py| {
+            let rows = self.open.bind(py).call1((columns, conditions));
+            rows.and_then(|rows| stream_from(&rows)).map_err(|e| {
+                log(py, "the function that opens the rows failed", Some(&e));
+                "the function that opens the rows failed"
+            })
+        })
+        .ok_or("Python is shutting down")??;
+        Ok(Box::new(reader.map(|batch| {
+            batch.map_err(|e| {
+                let text = format!("reading rows failed: {e}");
+                Python::try_attach(|py| log(py, &text, None));
+                text.into()
+            })
+        })))
+    }
+}
+
+/// Tells the host what went wrong. The query itself only says that something
+/// did, because its text may be shown to anybody.
+fn log(py: Python<'_>, text: &str, error: Option<&PyErr>) {
+    let log = || -> PyResult<()> {
+        let logger = py
+            .import("logging")?
+            .call_method1("getLogger", ("duxxdb_analytics",))?;
+        let details = PyDict::new(py);
+        details.set_item("exc_info", error.map(|e| e.value(py)))?;
+        logger.call_method("error", ("%s", text), Some(&details))?;
+        Ok(())
+    };
+    if let Err(e) = log() {
+        e.write_unraisable(py, None);
+    }
+}
+
+fn stream_from(object: &Bound<'_, PyAny>) -> PyResult<RecordBatchStreamReader> {
+    let capsule = object.call_method0("__arrow_c_stream__")?;
+    let capsule = capsule.cast::<PyCapsule>()?;
+    let pointer = capsule.pointer_checked(Some(STREAM))?;
+    // SAFETY: by the interface, a capsule of this name holds an
+    // ArrowArrayStream. This moves it out and marks the capsule as empty.
+    let stream = unsafe { FFI_ArrowArrayStream::from_raw(pointer.cast().as_ptr()) };
+    RecordBatchStreamReader::try_new(stream).map_err(arrow_failed)
 }
 
 fn schema_capsule<'py>(py: Python<'py>, schema: &Schema) -> PyResult<Bound<'py, PyCapsule>> {

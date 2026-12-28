@@ -1,11 +1,12 @@
-use crate::catalog::{Catalogs, RegisteredTable, Registry, Visible, CATALOG};
+use crate::catalog::{Catalogs, RegisteredTable, Registry, View, Visible, CATALOG};
 use crate::memory::{self, Budget};
 use crate::name::DEFAULT_SCHEMA;
 use crate::parquet::{Parquet, Predicates};
 use crate::query::{CancelHandle, Message, Query, Running, Stop};
+use crate::rows::{RowSource, Rows};
 use crate::search::{SearchFunction, SearchSource, SEARCH};
 use crate::store::{ReadOnlyStore, TableStores, SCHEME};
-use crate::{statement, AccessPolicy, Error, Name, Result};
+use crate::{statement, AccessPolicy, AllowAll, Error, Name, Result};
 use arrow::datatypes::SchemaRef;
 use datafusion::catalog::TableProvider;
 use datafusion::datasource::empty::EmptyTable;
@@ -13,6 +14,7 @@ use datafusion::datasource::file_format::parquet::transform_schema_to_view;
 use datafusion::datasource::listing::{
     ListingOptions, ListingTable, ListingTableConfig, ListingTableUrl,
 };
+use datafusion::datasource::ViewTable;
 use datafusion::error::DataFusionError;
 use datafusion::execution::cache::cache_manager::FileStatisticsCache;
 use datafusion::execution::disk_manager::{DiskManagerBuilder, DiskManagerMode};
@@ -25,7 +27,7 @@ use datafusion::prelude::SessionConfig;
 use futures::StreamExt;
 use object_store::local::LocalFileSystem;
 use object_store::path::Path as StorePath;
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -285,10 +287,12 @@ impl Engine {
                 if registry.tables.contains_key(&name) {
                     return Err(taken(&name));
                 }
-                let store = host.clone();
-                registry
-                    .tables
-                    .insert(name.clone(), RegisteredTable { provider, store });
+                let table = RegisteredTable {
+                    provider,
+                    store: Some(host.clone()),
+                    view: None,
+                };
+                registry.tables.insert(name.clone(), table);
                 Ok(())
             })
         });
@@ -387,6 +391,94 @@ impl Engine {
         self.inner.env.cache_manager.get_file_statistic_cache()
     }
 
+    /// Make rows that the host hands over readable as the table `name`.
+    ///
+    /// They count towards the memory limit a batch at a time. A failure of the
+    /// source is logged and ends the query with [`Error::Storage`].
+    pub fn register_rows(
+        &self,
+        name: &str,
+        schema: SchemaRef,
+        source: Arc<dyn RowSource>,
+    ) -> Result<()> {
+        let name = Name::parse(name)?;
+        if schema.fields().is_empty() {
+            return Err(Error::Setup("a table needs at least one column".into()));
+        }
+        self.change(|registry| {
+            if registry.tables.contains_key(&name) {
+                return Err(taken(&name));
+            }
+            let table = RegisteredTable {
+                provider: Arc::new(Rows { schema, source }),
+                store: None,
+                view: None,
+            };
+            registry.tables.insert(name, table);
+            Ok(())
+        })
+    }
+
+    /// Give the query `sql` the name `name`, so that other queries can read it
+    /// like a table.
+    ///
+    /// It can read tables and views that are registered now, and they cannot
+    /// be removed before it is. It cannot use `search` or
+    /// `information_schema`, whose answers depend on who asks.
+    ///
+    /// A view opens nothing: to a session that may not read everything the
+    /// view reads, the view does not exist either.
+    pub async fn register_view(&self, name: &str, sql: &str) -> Result<()> {
+        let name = Name::parse(name)?;
+        let mut visible = Visible::new(self.registry(), Arc::new(AllowAll));
+        if visible.registry.tables.contains_key(&name) {
+            return Err(taken(&name));
+        }
+        visible.listing = false;
+        let state = self.state(&visible, None);
+        let (sql, seen) = (sql.to_string(), visible.clone());
+        // On an engine thread, whose stack is large enough.
+        let plan = self.inner.workers.get().spawn(async move {
+            let (statement, terms) = statement::parse_view(&sql)?;
+            statement::check_size(&statement, &|n| seen.view_steps(n))?;
+            let plan = state.statement_to_plan(statement).await?;
+            let terms = terms + seen.view_terms();
+            statement::check_terms(terms)?;
+            let steps = statement::check_plan(&plan)?;
+            Ok::<_, Error>((plan, terms, steps))
+        });
+        let (plan, terms, steps) = plan.await.map_err(|_| Error::Internal)??;
+
+        let used = visible.used();
+        let mut reads = BTreeSet::new();
+        for (name, table) in &used {
+            reads.insert(name.clone());
+            reads.extend(table.view.iter().flat_map(|v| v.reads.iter().cloned()));
+        }
+        let table = RegisteredTable {
+            provider: Arc::new(ViewTable::new(plan, None)),
+            store: None,
+            view: Some(View {
+                reads,
+                terms,
+                steps,
+            }),
+        };
+        self.change(|registry| {
+            if registry.tables.contains_key(&name) {
+                return Err(taken(&name));
+            }
+            for (name, was) in &used {
+                let same = |now: &RegisteredTable| Arc::ptr_eq(&now.provider, &was.provider);
+                if !registry.tables.get(name).is_some_and(same) {
+                    return Err(Error::Setup(format!("'{name}' changed meanwhile")));
+                }
+            }
+            registry.tables.insert(name, table);
+            Ok(())
+        })
+    }
+
     /// Make a memory store searchable from SQL as `search('name', ...)`.
     pub fn register_search(&self, name: &str, source: SearchSource) -> Result<()> {
         let name = Name::parse(name)?;
@@ -399,13 +491,21 @@ impl Engine {
         })
     }
 
-    /// Forget a table. Returns whether it was registered. Files are left
-    /// alone. Queries already running over it may fail.
+    /// Forget a table or view. Returns whether it was registered. Files are
+    /// left alone. Queries already running over it may fail. Refused while a
+    /// view reads it.
     pub fn deregister_table(&self, name: &str) -> Result<bool> {
         let name = Name::parse(name)?;
-        let removed = self.change(|registry| Ok(registry.tables.remove(&name)))?;
-        if let Some(table) = &removed {
-            self.inner.stores.remove(&table.store);
+        let removed = self.change(|registry| {
+            let reads =
+                |t: &RegisteredTable| t.view.as_ref().is_some_and(|v| v.reads.contains(&name));
+            if let Some((view, _)) = registry.tables.iter().find(|(_, t)| reads(t)) {
+                return Err(Error::Setup(format!("the view '{view}' reads '{name}'")));
+            }
+            Ok(registry.tables.remove(&name))
+        })?;
+        if let Some(store) = removed.as_ref().and_then(|t| t.store.as_ref()) {
+            self.inner.stores.remove(store);
         }
         Ok(removed.is_some())
     }
@@ -435,6 +535,20 @@ impl Engine {
     /// Bytes counted against [`Limits::memory_bytes`] right now.
     pub fn memory_in_use(&self) -> usize {
         self.inner.env.memory_pool.reserved()
+    }
+
+    /// DataFusion's state for one query, holding only what is visible.
+    fn state(&self, visible: &Visible, agent_key: Option<Arc<str>>) -> SessionState {
+        let mut state = self.inner.base.clone();
+        state.register_catalog_list(Arc::new(Catalogs(visible.clone())));
+        let search = SearchFunction {
+            visible: visible.clone(),
+            agent_key,
+            max_rows: self.inner.limits.search_rows,
+        };
+        state.register_udtf(SEARCH, Arc::new(search));
+        state.mark_start_execution();
+        state
     }
 
     fn registry(&self) -> Arc<Registry> {
@@ -543,8 +657,10 @@ impl Session {
         // One batch waits while the caller handles another; then the query
         // pauses instead of piling up rows.
         let (messages, received) = mpsc::channel(1);
+        let visible = self.visible();
         let task = inner.workers.get().spawn(run(
-            self.state(),
+            self.engine.state(&visible, self.agent_key.clone()),
+            visible,
             inner.budget.clone(),
             sql.to_string(),
             [stop.token(), done.clone()],
@@ -583,27 +699,7 @@ impl Session {
     }
 
     fn visible(&self) -> Visible {
-        Visible {
-            registry: self.engine.registry(),
-            policy: self.policy.clone(),
-        }
-    }
-
-    /// DataFusion's state for one query, holding only what the policy allows.
-    fn state(&self) -> SessionState {
-        let visible = self.visible();
-        let mut state = self.engine.inner.base.clone();
-        state.register_catalog_list(Arc::new(Catalogs(visible.clone())));
-        state.register_udtf(
-            SEARCH,
-            Arc::new(SearchFunction {
-                visible,
-                agent_key: self.agent_key.clone(),
-                max_rows: self.engine.inner.limits.search_rows,
-            }),
-        );
-        state.mark_start_execution();
-        state
+        Visible::new(self.engine.registry(), self.policy.clone())
     }
 }
 
@@ -638,6 +734,7 @@ impl Drop for Active {
 #[allow(clippy::too_many_arguments)] // all of it moves into the task
 async fn run(
     state: SessionState,
+    visible: Visible,
     budget: Budget,
     sql: String,
     stopped: [CancellationToken; 2],
@@ -652,7 +749,7 @@ async fn run(
         return; // never closed
     };
     let _active = Active::new(count, place);
-    let mut rows = match start(&state, &budget, &sql, stopped).await {
+    let mut rows = match start(&state, &visible, &budget, &sql, stopped).await {
         Ok(rows) => rows,
         Err(e) => {
             let _ = planned.send(Err(e));
@@ -681,12 +778,15 @@ async fn run(
 /// points, which also carry out `CREATE`, `SET` and the like, are not used.
 async fn start(
     state: &SessionState,
+    visible: &Visible,
     budget: &Budget,
     sql: &str,
     stopped: [CancellationToken; 2],
 ) -> Result<SendableRecordBatchStream> {
-    let statement = statement::parse(sql)?;
+    let (statement, terms) = statement::parse(sql)?;
+    statement::check_size(&statement, &|n| visible.view_steps(n))?;
     let plan = state.statement_to_plan(statement).await?;
+    statement::check_terms(terms + visible.view_terms())?;
     statement::check_plan(&plan)?;
     let plan = memory::guard_plan(plan, budget)?;
     let plan = memory::guard_optimized(state.optimize(&plan)?, budget)?;

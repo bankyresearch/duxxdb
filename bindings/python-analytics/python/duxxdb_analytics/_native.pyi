@@ -1,4 +1,4 @@
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from os import PathLike
 from typing import Any, Self
 
@@ -27,6 +27,13 @@ class Engine:
     def register_files(
         self, name: str, root: str | PathLike[str], files: Sequence[str], schema: Any
     ) -> None: ...
+    def register_rows(
+        self,
+        name: str,
+        schema: Any,
+        open: Callable[[list[str], list[tuple[str, str, int]]], Any],
+    ) -> None: ...
+    def register_view(self, name: str, sql: str) -> None: ...
     def deregister(self, name: str) -> bool: ...
     @property
     def tables(self) -> list[str]: ...

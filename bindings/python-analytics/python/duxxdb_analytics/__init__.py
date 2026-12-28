@@ -1,4 +1,4 @@
-"""Read-only SQL over Parquet files, inside this process. Experimental.
+"""Read-only SQL over Parquet files and Python rows, inside this process. Experimental.
 
     from duxxdb_analytics import Engine
     import pyarrow as pa

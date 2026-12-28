@@ -146,7 +146,7 @@ create/verify/restore provides consistent filesystem snapshots.
 | `duxx-mcp` | MCP stdio JSON-RPC server (Claude / Cline / any MCP agent) |
 | `duxx-cli` | Interactive shell + worked examples |
 | `duxx-bench` | Criterion benchmarks |
-| `duxx-analytics` | **Experimental.** Read-only SQL over Parquet, joined with hybrid recall. Reads from `duxx-memory`; only its Python package depends on it |
+| `duxx-analytics` | **Experimental.** Read-only SQL over Parquet and rows from the host, joined with hybrid recall. Reads from `duxx-memory`; only its Python package depends on it |
 
 `bindings/python` (PyO3, abi3 wheel) and `bindings/node` (napi-rs) wrap the
 embedded engine. `bindings/python-analytics` wraps `duxx-analytics` and is a

@@ -30,7 +30,7 @@ To embed DuxxDB in a Rust program, see [Rust](../surfaces/rust.md).
 | `duxx-grpc` | servers | `duxx-grpc`, the gRPC daemon, and the `duxx.v1` proto. |
 | `duxx-mcp` | servers | `duxx-mcp`, the stdio MCP server. |
 | `duxx-coldtier` | tools | `duxx-export` (Parquet export) and `duxx-snapshot`. |
-| `duxx-analytics` | experimental | Read-only SQL over Parquet joined with memory search, for embedding in Rust programs. Only its Python package depends on it. |
+| `duxx-analytics` | experimental | Read-only SQL over Parquet and rows from the host, joined with memory search, for embedding in Rust programs. Only its Python package depends on it. |
 | `duxx-cli` | tools | Placeholder `duxx` binary and the `chatbot_memory` example. |
 | `duxx-bench` | tools | Criterion benchmarks (`cargo bench -p duxx-bench`). |
 | `duxx-token` | support | Signed short-lived workspace credentials (JWT). No public server uses it; it exists for the managed control plane. |

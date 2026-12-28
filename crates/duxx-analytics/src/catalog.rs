@@ -9,9 +9,10 @@ use async_trait::async_trait;
 use datafusion::catalog::information_schema::{InformationSchemaProvider, INFORMATION_SCHEMA};
 use datafusion::catalog::{CatalogProvider, CatalogProviderList, SchemaProvider, TableProvider};
 use datafusion::error::Result as DfResult;
+use datafusion::sql::sqlparser::ast::ObjectName;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 pub(crate) const CATALOG: &str = "duxx";
 
@@ -22,8 +23,21 @@ const INFORMATION_TABLES: [&str; 3] = ["columns", "schemata", "tables"];
 #[derive(Clone)]
 pub(crate) struct RegisteredTable {
     pub provider: Arc<dyn TableProvider>,
-    /// Host part of the address of the table's files.
-    pub store: String,
+    /// Host part of the address of the table's files, if it has any.
+    pub store: Option<String>,
+    /// For a view.
+    pub view: Option<View>,
+}
+
+/// What must be known about a view besides its plan.
+#[derive(Clone)]
+pub(crate) struct View {
+    /// Every table and view that it reads, also through other views.
+    pub reads: BTreeSet<Name>,
+    /// Words and operators, with those of the views it reads.
+    pub terms: usize,
+    /// Steps of its plan.
+    pub steps: usize,
 }
 
 #[derive(Clone, Default)]
@@ -37,14 +51,67 @@ pub(crate) struct Registry {
 pub(crate) struct Visible {
     pub registry: Arc<Registry>,
     pub policy: Arc<dyn AccessPolicy>,
+    /// The tables that were looked up by name so far.
+    pub asked: Arc<Mutex<BTreeSet<Name>>>,
+    /// Whether `information_schema` exists. Not for the text of a view: what
+    /// it shows depends on who asks, and a view is planned by the host.
+    pub listing: bool,
 }
 
 impl Visible {
+    pub(crate) fn new(registry: Arc<Registry>, policy: Arc<dyn AccessPolicy>) -> Self {
+        Self {
+            registry,
+            policy,
+            asked: Arc::default(),
+            listing: true,
+        }
+    }
+
+    /// The tables and views that were looked up so far.
+    pub(crate) fn used(&self) -> Vec<(Name, RegisteredTable)> {
+        let asked = self.asked.lock().expect("names lock");
+        asked
+            .iter()
+            .filter_map(|n| Some((n.clone(), self.registry.tables.get(n)?.clone())))
+            .collect()
+    }
+
+    /// Words and operators in the views that were looked up so far.
+    pub(crate) fn view_terms(&self) -> usize {
+        let used = self.used();
+        used.iter()
+            .filter_map(|(_, t)| Some(t.view.as_ref()?.terms))
+            .sum()
+    }
+
+    /// The steps of a view, if `name` is one that can be read.
+    pub(crate) fn view_steps(&self, name: &ObjectName) -> Option<usize> {
+        let parts: Vec<_> = name.0.iter().map(|p| p.as_ident()).collect();
+        let name = match parts.as_slice() {
+            [Some(n)] => Name::parse(&n.value),
+            [.., Some(s), Some(n)] => Name::parse(&format!("{}.{}", s.value, n.value)),
+            _ => return None,
+        };
+        let name = name.ok()?;
+        let table = self.registry.tables.get(&name)?;
+        let steps = table.view.as_ref()?.steps;
+        self.may_read(&name, table).then_some(steps)
+    }
+
+    /// A view opens nothing: all that it reads must be allowed as well.
+    fn may_read(&self, name: &Name, table: &RegisteredTable) -> bool {
+        let allowed = |n| permits(self.policy.as_ref(), Resource::Table(n));
+        let mut below = table.view.iter().flat_map(|v| &v.reads);
+        allowed(name) && below.all(allowed)
+    }
+
     pub(crate) fn table_names(&self) -> impl Iterator<Item = &Name> {
         self.registry
             .tables
-            .keys()
-            .filter(|n| permits(self.policy.as_ref(), Resource::Table(n)))
+            .iter()
+            .filter(|(name, table)| self.may_read(name, table))
+            .map(|(name, _)| name)
     }
 
     pub(crate) fn search_names(&self) -> impl Iterator<Item = &Name> {
@@ -56,7 +123,11 @@ impl Visible {
 
     fn table(&self, name: &Name) -> Option<&RegisteredTable> {
         let table = self.registry.tables.get(name)?;
-        permits(self.policy.as_ref(), Resource::Table(name)).then_some(table)
+        if !self.may_read(name, table) {
+            return None;
+        }
+        self.asked.lock().expect("names lock").insert(name.clone());
+        Some(table)
     }
 
     pub(crate) fn search(&self, name: &Name) -> Option<&SearchSource> {
@@ -106,6 +177,9 @@ impl CatalogProvider for Catalog {
 
     fn schema(&self, name: &str) -> Option<Arc<dyn SchemaProvider>> {
         let name = name.to_lowercase();
+        if name == INFORMATION_SCHEMA && !self.0.listing {
+            return None;
+        }
         if name == INFORMATION_SCHEMA {
             let all = InformationSchemaProvider::new(Arc::new(Catalogs(self.0.clone())))
                 .with_information_schema_enabled(false);

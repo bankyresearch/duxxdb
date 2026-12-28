@@ -1,7 +1,9 @@
 """The package as a Python program sees it. The engine itself is tested in Rust,
 in crates/duxx-analytics/tests."""
 
+import ctypes
 import gc
+import logging
 import math
 import threading
 import time
@@ -250,3 +252,117 @@ def test_data_outlives_the_engine(data):
     del engine
     gc.collect()
     assert pa.table(rows)["id"].to_pylist() == list(range(30))
+
+
+def test_views_open_nothing(engine):
+    engine.register_view("cities", "SELECT city, count(*) AS n FROM orders GROUP BY city")
+    engine.register_view("top", "SELECT city FROM cities WHERE city = 'Pune'")
+    everything = engine.session(["orders", "cities", "top"])
+    assert pa.table(everything.query("SELECT * FROM top")).to_pylist() == [{"city": "Pune"}]
+    for tables in ["top"], ["top", "cities"], ["top", "orders"]:
+        with pytest.raises(da.SqlError, match="not found"):
+            engine.session(tables).query("SELECT * FROM top")
+    with pytest.raises(da.RefusedError):
+        engine.register_view("x", "DROP TABLE orders")
+    with pytest.raises(da.SetupError, match="reads"):
+        engine.deregister("orders")
+    assert engine.deregister("top") and engine.deregister("cities") and engine.deregister("orders")
+
+
+LIVE = pa.schema([("id", pa.int64()), ("city", pa.string()), ("amount", pa.float64())])
+
+
+def live(engine, asked, rows=30, name="live"):
+    def open_rows(columns, conditions):
+        asked.append((columns, conditions))
+        batches = (orders(i, min(i + 7, rows)).select(columns).combine_chunks().to_batches()[0]
+                   for i in range(0, rows, 7))
+        schema = pa.schema([LIVE.field(c) for c in columns])
+        return pa.RecordBatchReader.from_batches(schema, batches)
+
+    engine.register_rows(name, LIVE, open_rows)
+
+
+def test_rows_from_python(engine):
+    asked = []
+    live(engine, asked)
+    session = engine.session(["live", "orders"])
+    got = pa.table(session.query("SELECT city, sum(id) s FROM live WHERE 3 <= id AND id < 20"
+                                 " GROUP BY city ORDER BY city NULLS LAST"))
+    assert got["s"].to_pylist() == [69, 63, 55]
+    [(columns, conditions)] = asked
+    assert sorted(columns) == ["city", "id"]
+    assert sorted(conditions) == [("id", "<", 20), ("id", ">=", 3)]
+    both = session.query("SELECT count(*) n FROM live JOIN orders USING (id, amount) JOIN live l USING (id)")
+    assert pa.table(both)["n"].to_pylist() == [30]
+    with pytest.raises(da.SqlError):
+        engine.session(["orders"]).query("SELECT * FROM live")
+    with pytest.raises(TypeError):
+        engine.register_rows("x", LIVE, 1)
+
+
+def test_rows_from_python_that_fail(engine, caplog):
+    def refuses(columns, conditions):
+        raise RuntimeError("hunter2")
+
+    def breaks(columns, conditions):
+        def batches():
+            yield orders(0, 5).select(columns).to_batches()[0]
+            raise RuntimeError("hunter2")
+        return pa.RecordBatchReader.from_batches(
+            pa.schema([LIVE.field(c) for c in columns]), batches())
+
+    engine.register_rows("a", LIVE, refuses)
+    engine.register_rows("b", LIVE, breaks)
+    engine.register_rows("c", LIVE, lambda columns, conditions: None)
+    engine.register_rows("d", LIVE, lambda columns, conditions: orders(0, 5).select(["city"]))
+    for name in "abcd":
+        caplog.clear()
+        with caplog.at_level(logging.ERROR), pytest.raises(da.StorageError) as e:
+            list(engine.session([name]).query(f"SELECT id FROM {name}"))
+        assert "hunter2" not in str(e.value)
+        if name in "ab":
+            assert "hunter2" in caplog.text
+    until_idle(engine)
+
+
+def test_a_reader_that_keeps_pythons_lock_gets_python_rows(engine):
+    """Such a reader would wait for the engine, and the engine for the lock."""
+    live(engine, [], rows=100_000)
+    capsule = engine.session(["live"]).query("SELECT id FROM live").__arrow_c_stream__()
+    pointer = ctypes.pythonapi.PyCapsule_GetPointer
+    pointer.restype, pointer.argtypes = ctypes.c_void_p, [ctypes.py_object, ctypes.c_char_p]
+    stream = pointer(capsule, b"arrow_array_stream")
+    # The second of the functions at the start of the C struct is get_next.
+    get_next = ctypes.PYFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p)(
+        ctypes.cast(stream, ctypes.POINTER(ctypes.c_void_p))[1])
+    array = (ctypes.c_int64 * 10)()
+    assert get_next(stream, array) == 0
+    assert array[0] > 0  # rows in the first batch
+    release = ctypes.PYFUNCTYPE(None, ctypes.c_void_p)(
+        ctypes.cast(array, ctypes.POINTER(ctypes.c_void_p))[8])
+    release(ctypes.addressof(array))
+
+
+def test_python_rows_with_many_threads(engine):
+    live(engine, [], rows=5000)
+    engine.register_view("v", "SELECT a.id FROM live a JOIN live b USING (id)")
+    wrong = []
+
+    def ask():
+        session = engine.session(["live", "v"])
+        for _ in range(10):
+            if pa.table(session.query("SELECT count(*) n FROM v"))["n"].to_pylist() != [5000]:
+                wrong.append(1)
+
+    threads = [threading.Thread(target=ask) for _ in range(8)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(60)
+    assert not wrong and not any(t.is_alive() for t in threads)
+    # Rows that were not read to the end are let go.
+    rows = engine.session(["live"]).query("SELECT * FROM live")
+    next(rows)
+    del rows
+    until_idle(engine)

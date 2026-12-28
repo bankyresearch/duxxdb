@@ -1,6 +1,6 @@
 # duxxdb-analytics
 
-Read-only SQL over Parquet files, inside a Python process. This is the Python
+Read-only SQL over Parquet files and Python rows, inside a Python process. This is the Python
 package for `duxx-analytics`, the analytics engine of
 [DuxxDB](https://github.com/bankyresearch/duxxdb).
 
@@ -36,6 +36,45 @@ engine.register_files("orders", "data/orders_delta", files, table.schema().to_ar
 
 Only for tables without partitions and deletion vectors: the engine reads the
 files as they are.
+
+## Views
+
+```python
+engine.register_view("big_orders", "SELECT * FROM orders WHERE amount > 1000")
+session = engine.session(["orders", "big_orders"])
+```
+
+A view opens nothing: a session can read it only if it can also read
+everything the view reads.
+
+## Rows that are not in files
+
+```python
+import sqlite3
+
+schema = pa.schema([("id", pa.int64()), ("status", pa.string())])
+
+def open_tickets(columns, conditions):
+    db = sqlite3.connect("file:app.db?mode=ro", uri=True, check_same_thread=False)
+    wanted = pa.schema([schema.field(name) for name in columns])
+    cursor = db.execute(f"SELECT {', '.join(columns)} FROM tickets")
+
+    def batches():
+        while rows := cursor.fetchmany(10_000):
+            arrays = [pa.array(values, f.type) for f, values in zip(wanted, zip(*rows))]
+            yield pa.record_batch(arrays, schema=wanted)
+
+    return pa.RecordBatchReader.from_batches(wanted, batches())
+
+engine.register_rows("tickets", schema, open_tickets)
+```
+
+The function is called for each scan, on a thread of the engine, and perhaps
+twice at the same time. It must give exactly the `columns` it is asked for.
+`conditions`, such as `[("id", ">=", 100)]`, may be used to read less, for
+example with an index; the engine checks them again, so ignoring them is
+always right. Errors in the function go to the `duxxdb_analytics` logger; the
+query raises `StorageError` without their text.
 
 ## Errors
 
