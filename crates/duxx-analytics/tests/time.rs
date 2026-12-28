@@ -736,7 +736,7 @@ async fn memory_and_time_limits_hold() {
         time: Some(std::time::Duration::from_secs(4)),
         ..Limits::default()
     };
-    let engine = Engine::new(limits).unwrap();
+    let engine = Engine::new(limits.clone()).unwrap();
     let s = engine.session(Arc::new(AllowAll));
     let from = "(SELECT value v, to_timestamp_micros(value * 1000000) t FROM generate_series(1, 90000000)) x";
     for sql in [
@@ -746,9 +746,16 @@ async fn memory_and_time_limits_hold() {
     ] {
         let e = error(&s, &sql).await;
         assert!(matches!(e, Error::MemoryLimit), "{sql}: {e:?}");
-        // What it held is freed a little later, and the next one needs it.
         until_idle(&engine).await;
     }
+    // With several threads, rows wait in memory for a thread that gets too
+    // little processor time, and may fill it before the time is up.
+    let engine = Engine::new(Limits {
+        threads: 1,
+        ..limits
+    })
+    .unwrap();
+    let s = engine.session(Arc::new(AllowAll));
     let sql = format!("SELECT max(time_bucket('45 minutes', t, 'Asia/Kolkata')) FROM {from}");
     let e = error(&s, &sql).await;
     assert!(matches!(e, Error::Timeout), "{e:?}");
