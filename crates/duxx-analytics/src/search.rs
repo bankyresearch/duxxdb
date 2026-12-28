@@ -2,7 +2,6 @@
 
 use crate::catalog::Visible;
 use crate::error::SearchFailed;
-use crate::Name;
 use arrow::array::{
     ArrayRef, AsArray, Float32Array, Int64Array, ListBuilder, StringArray, StringBuilder,
     TimestampNanosecondArray, UInt64Array,
@@ -100,7 +99,10 @@ impl TableFunctionImpl for SearchFunction {
             _ => return plan_err!("usage: search(source, text, k [, vector])"),
         };
         let source_name = string(source, "source")?;
-        let source = Name::parse(&source_name)
+        let source = self
+            .visible
+            .registry
+            .name(&source_name)
             .ok()
             .and_then(|n| self.visible.search(&n))
             .ok_or_else(|| plan_datafusion_err!("search source '{source_name}' not found"))?;

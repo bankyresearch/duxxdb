@@ -69,12 +69,12 @@ pub(crate) fn check_terms(terms: usize) -> Result<()> {
     Ok(())
 }
 
-/// Like [`parse`], for the text of a view, which can only be a query.
-pub(crate) fn parse_view(sql: &str) -> Result<(Statement, usize)> {
+/// Like [`parse`], where only a query makes sense: in a view, or to explain.
+pub(crate) fn parse_query(sql: &str) -> Result<(Statement, usize)> {
     let parsed = parse(sql)?;
     match &parsed.0 {
         Statement::Statement(s) if matches!(s.as_ref(), Sql::Query(_)) => Ok(parsed),
-        _ => Err(Error::Refused("a view must be a query".into())),
+        _ => Err(Error::Refused("only a query can be used here".into())),
     }
 }
 

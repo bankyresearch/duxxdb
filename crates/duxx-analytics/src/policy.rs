@@ -68,11 +68,14 @@ impl AllowList {
         Self::default()
     }
 
+    /// A name without a schema is in `public`, also for an engine made with
+    /// [`Engine::with_schema`](crate::Engine::with_schema): such a list refuses.
     pub fn table(mut self, name: &str) -> Result<Self> {
         self.tables.insert(Name::parse(name)?);
         Ok(self)
     }
 
+    /// Names work as for [`AllowList::table`].
     pub fn search(mut self, name: &str) -> Result<Self> {
         self.searches.insert(Name::parse(name)?);
         Ok(self)

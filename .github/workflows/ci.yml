@@ -17,6 +17,8 @@ jobs:
   test:
     name: test (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    # A run takes up to 26 minutes. One that hangs would go on for 6 hours.
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -213,6 +215,7 @@ jobs:
   python-analytics:
     name: python analytics package
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     env:
       CARGO_PROFILE_RELEASE_LTO: 'off'
       CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
