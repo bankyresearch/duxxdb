@@ -32,7 +32,7 @@ Release tags use a `v` prefix (`v0.5.0`), except `0.2.3`.
     newer work went to `master`. 0.5.0 merges both lines, so it contains
     everything in v0.4.3 as well as the work listed below.
 
-## v0.5.1 (2026-12-23)
+## v0.5.1 (2026-12-31)
 
 A fix release. See [Upgrading from 0.5.0 to 0.5.1](../operations/upgrading.md#upgrading-from-050-to-051).
 
@@ -51,6 +51,9 @@ Breaking changes:
 
 Fixes:
 
+- On Windows, saving a memory could fail with "Access is denied". The text
+  index kept reopening a file that each commit replaces, and Windows
+  refuses to replace an open file.
 - `duxx-server` and `duxx-grpc` shut down gracefully on `SIGTERM` as well
   as `SIGINT` on Unix, and on Ctrl+C, Ctrl+Break, console close, logoff
   or system shutdown on Windows. `docker stop`, systemd and Kubernetes
@@ -83,12 +86,17 @@ Fixes:
   self-hosted server or a proxy; before, the endpoints were fixed.
   `DUXX_EMBEDDER_DIM` sets the vector size for models whose name doesn't
   give it. A missing API key reports where the key is needed.
-- The Node package's `package.json` reports version 0.5.0; it said 0.2.2.
+- The Node package's `package.json` reports the release version; it said
+  0.2.2.
 - Packaging: the Compose file and Kubernetes manifest default to the
-  `ghcr.io/bankyresearch/duxxdb:v0.5.0` image instead of `v0.2.2`.
+  `ghcr.io/bankyresearch/duxxdb:v0.5.1` image instead of `v0.2.2`.
 - CI tests the `duxxdb-integrations` package, and runs the live
   `ServerClient` tests with redis-py 6 and 8, so a default RESP3 client
   is covered.
+
+The repository also contains `duxx-analytics`, an experimental read-only SQL
+engine. It is not part of the released binaries, Docker image or `duxxdb`
+Python package. See [Analytics engine](https://github.com/bankyresearch/duxxdb/blob/master/docs/ANALYTICS_ENGINE.md).
 
 ## v0.5.0 (2026-12-10)
 

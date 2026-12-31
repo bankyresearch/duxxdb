@@ -87,13 +87,13 @@ Grouped by the internal phase names used in the legacy roadmap.
 - A compact vector index (`DUXX_VECTOR_INDEX=compact`) and a packed lean
   row map. See the [Changelog](changelog.md#v050-2026-12-10).
 
-**0.5.1 (released 2026-12-23)**
+**0.5.1 (released 2026-12-31)**
 
 - Fixes: search and clustering scores report similarity
   (higher is closer); `SIGTERM` triggers the graceful shutdown; the
   per-command metrics are updated; pub/sub delivers every store's
   events; `ServerClient` cost and replay dataclasses match the server.
-  See the [Changelog](changelog.md#v051-2026-12-23).
+  See the [Changelog](changelog.md#v051-2026-12-31).
 
 ## Proposed
 
